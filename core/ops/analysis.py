@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import hashlib
+import hmac as _hmac
 import math
 import re
 import time
@@ -732,13 +734,32 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             out.append(("XOR", f"anahtar={ks}", xor.run(text, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
         except Exception:
             pass
-        if _HAVE and len(key.encode("utf-8")) in (16, 24, 32):
+
+        # Hash-TÜRETİLMİŞ anahtarlar: gerçek kriptoda anahtar genelde hash(parola)'dır.
+        # Örn. AES anahtarı = sha256(msl), XOR anahtarı = md5(parola) …
+        digs = {a: hashlib.new(a, key.encode("utf-8", "replace")).hexdigest()
+                for a in ("md5", "sha1", "sha256", "sha512")}
+        for a in ("md5", "sha256"):
             try:
-                out.append(("AES-ECB", f"anahtar={ks}", AESOp().run(text, {"direction": "Decrypt", "key": key,
-                    "key_fmt": "UTF-8", "mode": "ECB", "iv": "", "iv_fmt": "Hex",
-                    "padding": True, "in_fmt": "Base64", "out_fmt": "UTF-8"})))
+                out.append(("XOR", f"anahtar={a}({ks}) [hex]",
+                            xor.run(text, {"key": digs[a], "key_fmt": "Hex", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
             except Exception:
                 pass
+        if _HAVE:
+            aes_keys = []
+            if len(key.encode("utf-8")) in (16, 24, 32):
+                aes_keys.append((f"{ks}", key, "UTF-8"))
+            aes_keys.append((f"md5({ks})", digs["md5"], "Hex"))        # 16 bayt → AES-128
+            aes_keys.append((f"sha256({ks})", digs["sha256"], "Hex"))  # 32 bayt → AES-256
+            for klabel, kval, kfmt in aes_keys:
+                for infmt in ("Base64", "Hex"):   # şifreli metin biçimi
+                    try:
+                        out.append(("AES-ECB", f"anahtar={klabel}, {infmt} girdi",
+                                    AESOp().run(text, {"direction": "Decrypt", "key": kval, "key_fmt": kfmt,
+                                        "mode": "ECB", "iv": "", "iv_fmt": "Hex", "padding": True,
+                                        "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                    except Exception:
+                        pass
         return out
 
     best = {}
