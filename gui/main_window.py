@@ -47,7 +47,8 @@ class MainWindow(QMainWindow):
         self.registry = build_registry()
         self.current_op = None
         self.current_step = None   # düzenlenen reçete adımı (dict) ya da None
-        self.recipe = []           # [{op, values, result}]
+        self.recipe = []           # [{op, values, input, result}]
+        self.recipe_src = ""       # reçetenin başlangıç girdisi (girdi kutusundan ayrı)
         self._manual_check = False
         self._update_label = None
         self._build_ui()
@@ -249,9 +250,8 @@ class MainWindow(QMainWindow):
         self.dock.setMinimumWidth(240)
         self.addDockWidget(Qt.RightDockWidgetArea, self.dock)
 
-        # Girdi değişince de canlı mod tetiklensin (tek araç veya reçete)
-        self.input.textChanged.connect(self._maybe_live)
-        self.input.textChanged.connect(self._maybe_recipe_live)
+        # Girdi değişimi (tek araç ya da reçete kaynağı)
+        self.input.textChanged.connect(self._on_input_changed)
         self.statusBar().showMessage("Hazır")
         self._restore_window_state()
         # Normal çıkışta da kaydet (closeEvent tetiklenmese bile)
@@ -499,6 +499,12 @@ class MainWindow(QMainWindow):
         self.recipe_list.blockSignals(True)
         self.recipe_list.setCurrentRow(-1)
         self.recipe_list.blockSignals(False)
+        # girdi kutusunu tek-araç moduna döndür (reçete kaynağı, düzenlenebilir)
+        self.input.blockSignals(True)
+        self.input.setReadOnly(False)
+        if self.input.toPlainText() != self.recipe_src:
+            self.input.setPlainText(self.recipe_src)
+        self.input.blockSignals(False)
         self.current_op = self.registry.get(name)
         self.op_title.setText(self.current_op.name)
         self.op_desc.setText(self.current_op.description or "")
@@ -565,6 +571,35 @@ class MainWindow(QMainWindow):
         self.op_desc.setText(st["op"].description or "")
         self.params.build(st["op"])
         self.params.set_values(st["values"])
+        self._sync_step_view()   # girdi (önceki çıktı) + çıktı ortada
+
+    def _sync_step_view(self):
+        """Seçili reçete adımının girdi (bir önceki çıktı) ve çıktısını ortada gösterir."""
+        if self.current_step is None:
+            return
+        try:
+            row = self.recipe.index(self.current_step)
+        except ValueError:
+            return
+        src = self.recipe_src if row == 0 else (self.recipe[row - 1].get("result") or "")
+        self.input.blockSignals(True)
+        self.input.setReadOnly(row > 0)   # ilk adım hariç girdi otomatik (önceki çıktı)
+        self.input.setPlainText(src)
+        self.input.blockSignals(False)
+        self.output.setPlainText(self.current_step.get("result") or "")
+
+    def _on_input_changed(self):
+        if self.current_step is None:
+            # tek-araç modu: girdi aynı zamanda reçete kaynağı
+            self.recipe_src = self.input.toPlainText()
+            self._maybe_live()
+            self._maybe_recipe_live()
+        elif self.recipe and self.recipe[0] is self.current_step:
+            # ilk adım düzenleniyor → kaynak güncellenir
+            self.recipe_src = self.input.toPlainText()
+            if self.recipe_live.isChecked():
+                self._run_recipe()
+        # sonraki adımlar: girdi salt-okunur (önceki çıktı), yok say
 
     def _after_param_edit(self):
         # Parametre değişimi: reçete adımı düzenleniyorsa adıma kaydet, değilse tek-araç
@@ -617,9 +652,10 @@ class MainWindow(QMainWindow):
         if not self.recipe:
             self.statusBar().showMessage("Reçete boş — ağaçta + ile adım ekleyin")
             return
-        text = self.input.toPlainText()
+        text = self.recipe_src
         ok = True
         for st in self.recipe:
+            st["input"] = text          # bu adımın girdisi = önceki adımın çıktısı
             try:
                 text = st["op"].run(text, st["values"])
                 st["result"] = text
@@ -628,7 +664,10 @@ class MainWindow(QMainWindow):
                 ok = False
                 break
         self._refresh_recipe()
-        self.output.setPlainText(text if ok else "(reçete bir adımda hata verdi — kırmızı adıma bakın)")
+        if self.current_step is not None:
+            self._sync_step_view()      # seçili adımın girdi/çıktısı ortada
+        else:
+            self.output.setPlainText(text if ok else "(reçete bir adımda hata verdi — kırmızı adıma bakın)")
         self.statusBar().showMessage(f"Reçete çalıştı · {len(self.recipe)} adım" if ok else "Reçetede hata")
 
     def _apply_global_key(self):
