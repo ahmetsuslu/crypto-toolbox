@@ -663,6 +663,193 @@ class AutoAnalyzeOp(Operation):
         return "\n".join(out)
 
 
+def _pv70(t):
+    if t is None:
+        return "(uygulanamadı)"
+    t = t.replace("\n", "⏎")
+    return t if len(t) <= 70 else t[:70] + "…"
+
+
+def unified_brute(s, base_keys, depth=4, time_budget=45.0, max_nodes=600000, emit=None):
+    """Gerçek genişlik-önce brute-force.
+
+    Her turda girdinin TÜM algoritmalardan (kodlama çözücüleri + her anahtarla
+    anahtarlı şifreler) geçirilir; çıkan her sonuç bir sonraki turun girdisi olur.
+    Ayrıca bir turda elde edilen her (kısa, okunur) çıktı, sonraki turlarda bir
+    ANAHTAR adayı olarak havuza eklenir. `depth` safha, bütçeyle sınırlı.
+    """
+    import time as _time
+    from .classical import (VigenereOp, BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
+                             PlayfairOp, FourSquareOp, ColumnarOp, ADFGVXOp, SubstitutionOp)
+    from .bitwise import XOROp
+    try:
+        from .modern import AESOp, _HAVE
+    except Exception:
+        AESOp, _HAVE = None, False
+
+    s = (s or "").strip()
+
+    def _e(m):
+        if emit:
+            emit(m)
+
+    vig, bea, aut, gro = VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp()
+    bif, pla, fsq = BifidOp(), PlayfairOp(), FourSquareOp()
+    col, adf, sub, xor = ColumnarOp(), ADFGVXOp(), SubstitutionOp(), XOROp()
+    SHIFTS = {"ROT13", "Atbash", "Caesar"}
+
+    def keyed_results(text, key):
+        """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler."""
+        out = []
+        ks = key if len(key) <= 16 else key[:16] + "…"
+        if _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
+            for nm, op, kw in (
+                ("Vigenère", vig, {"direction": "Decode", "key": key}),
+                ("Beaufort", bea, {"direction": "Decode", "key": key}),
+                ("Autokey", aut, {"direction": "Decode", "key": key}),
+                ("Playfair", pla, {"direction": "Decode", "key": key, "filler": "X"}),
+                ("Sütun transpoz.", col, {"direction": "Decode", "key": key, "pad": ""}),
+                ("Four-square", fsq, {"direction": "Decode", "key1": key, "key2": key}),
+                ("ADFGVX", adf, {"direction": "Decode", "square": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "key": key}),
+                ("Bifid", bif, {"direction": "Decode", "key": key, "period": 0}),
+            ):
+                try:
+                    out.append((nm, f"anahtar={ks}" if "key1" not in kw else f"anahtar×2={ks}", op.run(text, kw)))
+                except Exception:
+                    pass
+            if key.isdigit():
+                try:
+                    out.append(("Gronsfeld", f"anahtar={ks}", gro.run(text, {"direction": "Decode", "key": key})))
+                except Exception:
+                    pass
+            if len(set(only_alpha(key).upper())) == 26:
+                try:
+                    out.append(("Subst.", f"anahtar={ks}", sub.run(text, {"direction": "Decode", "key": key})))
+                except Exception:
+                    pass
+        try:
+            out.append(("XOR", f"anahtar={ks}", xor.run(text, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
+        except Exception:
+            pass
+        if _HAVE and len(key.encode("utf-8")) in (16, 24, 32):
+            try:
+                out.append(("AES-ECB", f"anahtar={ks}", AESOp().run(text, {"direction": "Decrypt", "key": key,
+                    "key_fmt": "UTF-8", "mode": "ECB", "iv": "", "iv_fmt": "Hex",
+                    "padding": True, "in_fmt": "Base64", "out_fmt": "UTF-8"})))
+            except Exception:
+                pass
+        return out
+
+    best = {}
+    MAX_KEYS = 250
+
+    def record(steps, text):
+        # Genişletme her text-benzeri dalda sürer; ama SONUÇ olarak yalnız
+        # İngilizce-benzeri (gerçek düz metin) adaylar kaydedilir/gösterilir.
+        if not text or text == s:
+            return
+        pr = _printable_ratio(text)
+        en = _english_score(text)
+        if pr < 0.6 or en < 0.45:
+            return
+        sc = pr * 0.5 + en * 0.5
+        prev = best.get(text)
+        if prev is None or sc > prev[1]:
+            best[text] = (steps, sc)
+            if prev is None:
+                chain = " → ".join(st[0] for st in steps)
+                _e(f"   ✓ [{chain}]  →  {_pv70(text)}")
+
+    def is_keyish(t):
+        return 2 <= len(t) <= 64 and _printable_ratio(t) >= 0.9
+
+    key_set = set(k for k in base_keys if k.strip())
+    key_pool = [k for k in base_keys if k.strip()]
+    t0 = _time.monotonic()
+    nodes = 0
+    truncated = False
+    seen = {s}
+    frontier = [([], s)]
+    sweep = []
+
+    for level in range(max(1, int(depth))):
+        _e("")
+        _e(f"━━━ {level + 1}. TUR ━━━  ({len(frontier)} girdi · {len(key_pool)} anahtar)")
+        nxt = []
+        level_new = []
+        for steps, text in frontier:
+            root = (not steps)
+            # kodlama çözücüleri
+            for name, fn in DECODERS:
+                if nodes >= max_nodes or (_time.monotonic() - t0) > time_budget:
+                    truncated = True
+                    break
+                nodes += 1
+                try:
+                    t2 = fn(text)
+                except Exception:
+                    t2 = None
+                if level == 0 and root:
+                    sweep.append((name, t2))
+                    _e(f"   · {name}: {_pv70(t2)}")
+                if not t2 or t2 in seen or _printable_ratio(t2) < 0.6:
+                    continue
+                seen.add(t2)
+                nsteps = steps + [(name, "—", t2)]
+                record(nsteps, t2)
+                level_new.append(t2)
+                if name not in SHIFTS:   # kaydırmalılar kaydedilir ama genişletilmez
+                    nxt.append((nsteps, t2))
+            if truncated:
+                break
+            # anahtarlı şifreler — havuzdaki her anahtarla
+            for key in key_pool:
+                if nodes >= max_nodes or (_time.monotonic() - t0) > time_budget:
+                    truncated = True
+                    break
+                for nm, params, r in keyed_results(text, key):
+                    nodes += 1
+                    if level == 0 and root:
+                        sweep.append((f"{nm} [{params}]", r))
+                        _e(f"   · {nm} [{params}]: {_pv70(r)}")
+                    if not r or r in seen or _printable_ratio(r) < 0.6:
+                        continue
+                    seen.add(r)
+                    nsteps = steps + [(nm, params, r)]
+                    record(nsteps, r)
+                    level_new.append(r)
+                    nxt.append((nsteps, r))
+                if truncated:
+                    break
+            if truncated:
+                break
+        # Bu turun çıktıları → sonraki turda anahtar adayı
+        added = 0
+        for t in level_new:
+            if len(key_pool) >= MAX_KEYS:
+                break
+            if is_keyish(t) and t not in key_set:
+                key_set.add(t)
+                key_pool.append(t)
+                added += 1
+        if added:
+            _e(f"   (+{added} yeni anahtar adayı → havuz {len(key_pool)})")
+        frontier = nxt
+        if not frontier or truncated:
+            break
+
+    ranked = sorted([(sc, steps) for _t, (steps, sc) in best.items()],
+                    key=lambda x: x[0], reverse=True)
+    profile = [f"Uzunluk: {len(s)} karakter",
+               f"Taranan düğüm: {nodes}" + (" · bütçe doldu" if truncated else ""),
+               f"Anahtar havuzu (son): {len(key_pool)}"]
+    if truncated:
+        _e(f"⚠ Bütçe doldu ({nodes} düğüm) — tüm safhalar tamamlanamadı.")
+    return {"profile": profile, "ranked": ranked, "brute": [], "sweep": sweep,
+            "input": s, "depth": depth, "keys": list(key_set),
+            "nodes": nodes, "truncated": truncated}
+
+
 OPERATIONS = [
     AutoAnalyzeOp(), FrequencyOp(), ICOp(), EntropyOp(), CaesarBruteOp(), ChiSquareOp(),
 ]

@@ -365,13 +365,13 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         op = self.registry.get("★ Otomatik analiz (Magic)")
-        dlg = BruteForceDialog(op, text, ukeys, 20, self)
+        dlg = BruteForceDialog(op, text, ukeys, 4, self)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         self._brute_dlg = dlg
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
-        self.statusBar().showMessage(f"Tam brute-force başladı · {len(ukeys)} anahtar · derinlik 20")
+        self.statusBar().showMessage(f"Tam brute-force başladı · {len(ukeys)} temel anahtar · 4 safha")
 
     def _pin_from(self, widget):
         """Seçili (yoksa tüm) metni panoya ekler."""

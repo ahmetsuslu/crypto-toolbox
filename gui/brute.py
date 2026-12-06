@@ -12,11 +12,15 @@ from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-    QApplication, QSplitter, QPlainTextEdit, QGroupBox,
+    QApplication, QSplitter, QPlainTextEdit, QGroupBox, QLineEdit,
 )
 
 from .rich_output import RichOutput
 from .flow import FlowDialog
+
+
+class _Cancelled(Exception):
+    pass
 
 
 class BruteWorker(QThread):
@@ -32,49 +36,26 @@ class BruteWorker(QThread):
         self.depth = depth
 
     def run(self):
-        agg_ranked = {}
-        agg_brute = {}
-        profile = []
-        sweep = []
-        total = len(self.keys)
-        for i, key in enumerate(self.keys, 1):
-            if self.isInterruptionRequested():
-                self.log.emit("⏹ İptal edildi.")
-                break
-            kl = key if key else "(anahtarsız)"
-            self.log.emit("")
-            self.log.emit(f"━━━ Anahtar {i}/{total}: {kl} ━━━")
-            try:
-                st = self.op._analyze(self.text, {
-                    "depth": self.depth, "intensive": True, "brute": True,
-                    "key": key, "top": None,
-                    "max_nodes": 40000, "time_budget": 2.5,
-                    "progress": self.log.emit})
-            except Exception as ex:
-                self.log.emit(f"   (hata: {ex})")
-                self.progress.emit(i, total)
-                continue
-            if not profile:
-                profile = st.get("profile", [])
-            if not sweep:
-                sweep = st.get("sweep", [])
-            for score, steps in st.get("ranked", []):
-                final = steps[-1][2]
-                if final not in agg_ranked or score > agg_ranked[final][0]:
-                    agg_ranked[final] = (score, steps, key)
-            for algo, params, txt in st.get("brute", []):
-                if txt not in agg_brute:
-                    agg_brute[txt] = (algo, params, key)
-            self.progress.emit(i, total)
+        from core.ops.analysis import unified_brute
 
-        ranked = sorted(agg_ranked.values(), key=lambda x: x[0], reverse=True)
-        brute = [(algo, params, txt, key) for txt, (algo, params, key) in agg_brute.items()]
+        def emit(m):
+            if self.isInterruptionRequested():
+                raise _Cancelled()
+            self.log.emit(m)
+
+        try:
+            res = unified_brute(self.text, self.keys, depth=self.depth, emit=emit)
+        except _Cancelled:
+            self.log.emit("⏹ İptal edildi.")
+            res = {"profile": [], "ranked": [], "brute": [], "sweep": [],
+                   "input": self.text, "depth": self.depth, "keys": self.keys}
+        except Exception as ex:
+            self.log.emit(f"(hata: {ex})")
+            res = {"profile": [], "ranked": [], "brute": [], "sweep": [],
+                   "input": self.text, "depth": self.depth, "keys": self.keys}
         self.log.emit("")
-        self.log.emit(f"✔ Tamamlandı — {len(ranked)} olası çözüm, {len(brute)} ham deneme.")
-        self.done.emit({
-            "profile": profile, "keys": self.keys, "depth": self.depth,
-            "ranked": ranked, "brute": brute, "input": self.text, "sweep": sweep,
-        })
+        self.log.emit(f"✔ Tamamlandı — {len(res.get('ranked', []))} olası çözüm.")
+        self.done.emit(res)
 
 
 class BruteForceDialog(QDialog):
@@ -84,7 +65,7 @@ class BruteForceDialog(QDialog):
         self.resize(1060, 760)
 
         v = QVBoxLayout(self)
-        self.status = QLabel("Başlıyor…")
+        self.status = QLabel("Çalışıyor — canlı döküm akıyor…")
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)   # belirsiz/animasyonlu — akış sürerken çalışıyor hissi
 
@@ -101,6 +82,10 @@ class BruteForceDialog(QDialog):
 
         resbox = QGroupBox("Sonuçlar")
         rv = QVBoxLayout(resbox)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Sonuçlarda ara (ör. btc, seed, last) — binlerce aday içinde bul…")
+        self.filter.textChanged.connect(self._apply_filter)
+        rv.addWidget(self.filter)
         self.output = RichOutput()
         self.output.flow_requested.connect(self._open_flow)
         rv.addWidget(self.output)
@@ -149,12 +134,16 @@ class BruteForceDialog(QDialog):
             # döküm bitti, sonuçları göster
             self._flush.stop()
             r = self._result
-            self.output.set_brute_results(r)
+            self.output.set_brute_results(r, self.filter.text())
             self.bar.setRange(0, 1)
             self.bar.setValue(1)   # animasyon dursun, tamamlandı
             self.status.setText(
-                f"Bitti · {len(r['ranked'])} olası çözüm · {len(r['brute'])} ham deneme · "
-                f"{len(r['keys'])} anahtar · derinlik {r['depth']}")
+                f"Bitti · {len(r['ranked'])} olası çözüm · anahtar havuzu {len(r['keys'])} · "
+                f"{r['depth']} safha" + (" · bütçe doldu" if r.get('truncated') else ""))
+
+    def _apply_filter(self):
+        if self._result is not None and not self._flush.isActive():
+            self.output.set_brute_results(self._result, self.filter.text())
 
     def _open_flow(self, steps, input_text):
         self._flow = FlowDialog(steps, input_text, self)

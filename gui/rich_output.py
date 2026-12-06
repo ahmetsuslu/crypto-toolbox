@@ -153,36 +153,33 @@ class RichOutput(QTextEdit):
         self._finish()
 
     # -------------------------------------------------- Tam brute-force görünümü
-    def set_brute_results(self, res: dict):
+    def set_brute_results(self, res: dict, filt: str = ""):
         self._begin()
         self._flow_input = res.get("input", "")
         head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
         hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
 
         self._w("TAM BRUTE-FORCE SONUÇLARI\n", head)
-        self._w(f"  Denenen anahtar sayısı: {len(res['keys'])}  ·  zincir derinliği: {res.get('depth', '-')}\n", hint)
+        self._w(f"  Anahtar havuzu: {len(res.get('keys', []))}  ·  safha: {res.get('depth', '-')}\n", hint)
         for ln in res.get("profile", []):
             self._w("  " + ln + "\n")
 
-        self._w(f"\nOLASI ÇÖZÜMLER (tüm anahtarlar · {len(res['ranked'])} aday · tıkla → tüm akış)\n", head)
-        if not res["ranked"]:
-            self._w("  (anlamlı sonuç yok)\n")
-        for score, steps, key in res["ranked"]:
-            self._render_candidate(score, steps, key=key)
+        ranked = res["ranked"]
+        filt = (filt or "").strip().lower()
+        if filt:
+            ranked = [(sc, st) for sc, st in ranked if filt in st[-1][2].lower()]
+            self._w(f"\nOLASI ÇÖZÜMLER — filtre: '{filt}'  ({len(ranked)} eşleşme · tıkla → akış)\n", head)
+            shown = ranked
+        else:
+            self._w(f"\nOLASI ÇÖZÜMLER ({len(ranked)} aday"
+                    + (" · ilk 1000 gösteriliyor, filtreleyin" if len(ranked) > 1000 else "")
+                    + " · tıkla → akış)\n", head)
+            shown = ranked[:1000]
+        if not shown:
+            self._w("  (eşleşen sonuç yok)\n" if filt else "  (anlamlı sonuç yok)\n")
+        for score, steps in shown:
+            self._render_candidate(score, steps)
 
-        if res["brute"]:
-            self._w("\nANAHTARLI/PARAMETRİK DENEMELER (tüm anahtarlar · ham)\n", head)
-            kf = QTextCharFormat(); kf.setForeground(QColor("#e0a040"))
-            for algo, params, txt, key in res["brute"]:
-                self._w("  • ")
-                lab = QTextCharFormat(); lab.setForeground(QColor("#c08cff")); lab.setFontUnderline(True)
-                tip = f"Algoritma: {algo}\nParametre: {params or '—'}" + (f"\nAnahtar: {key}" if key else "")
-                self._w(f"{algo}", lab, tip=tip)
-                self._w(f": {txt.replace(chr(10), '⏎')}")
-                if key:
-                    self._w(f"   [anahtar: {key}]", kf)
-                self._w("\n")
-
-        if res.get("sweep"):
+        if not filt and res.get("sweep"):
             self._render_sweep(res["sweep"])
         self._finish()
