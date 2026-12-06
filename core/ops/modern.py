@@ -248,7 +248,65 @@ class RSAOp(Operation):
         return from_bytes(cipher.decrypt(b), p["out_fmt"])
 
 
+def _evp_bytes_to_key(password, salt, md_name, key_len, iv_len):
+    """OpenSSL EVP_BytesToKey (iter=1): parola+salt'tan anahtar ve IV türetir."""
+    import hashlib
+    d = b""
+    prev = b""
+    while len(d) < key_len + iv_len:
+        prev = hashlib.new(md_name, prev + password + salt).digest()
+        d += prev
+    return d[:key_len], d[key_len:key_len + iv_len]
+
+
+class OpenSSLAESOp(Operation):
+    name = "OpenSSL AES (enc -pass)"
+    category = "Modern şifreler"
+    description = ("openssl enc -aes-256-cbc -md sha256 -pass pass:PAROLA ile uyumlu. "
+                   "'Salted__' başlığı + EVP_BytesToKey ile paroladan anahtar+IV türetir. "
+                   "GSMG zarfları için: parola = sha256hex(cevap).")
+
+    def params(self):
+        return [Param("direction", "Yön", "choice", default="Decrypt", choices=["Decrypt", "Encrypt"]),
+                Param("password", "Parola", "text", default="",
+                      placeholder="örn. sha256hex(cevap) — 64 haneli hex"),
+                Param("cipher", "Şifre", "choice", default="aes-256-cbc",
+                      choices=["aes-256-cbc", "aes-192-cbc", "aes-128-cbc"]),
+                Param("md", "KDF özeti (-md)", "choice", default="sha256",
+                      choices=["sha256", "md5", "sha1", "sha512"]),
+                Param("in_fmt", "Giriş formatı", "choice", default="Base64", choices=["Base64", "Hex"]),
+                Param("out_fmt", "Çıkış formatı", "choice", default="UTF-8",
+                      choices=["UTF-8", "Latin-1", "Hex", "Base64"])]
+
+    def run(self, data, p):
+        _need()
+        key_len = {"aes-128-cbc": 16, "aes-192-cbc": 24, "aes-256-cbc": 32}[p["cipher"]]
+        md = p["md"]
+        pw = p["password"].encode("utf-8")
+        if p["direction"] == "Decrypt":
+            raw = to_bytes(data, p["in_fmt"])
+            if raw[:8] == b"Salted__":
+                salt, ct = raw[8:16], raw[16:]
+            else:
+                salt, ct = b"", raw
+            key, iv = _evp_bytes_to_key(pw, salt, md, key_len, 16)
+            if not ct or len(ct) % 16:
+                raise ValueError("Şifreli metin blok boyunun katı değil (çözme için)")
+            pt = AES.new(key, AES.MODE_CBC, iv).decrypt(ct)
+            try:
+                pt = unpad(pt, 16)
+            except ValueError:
+                pass
+            return from_bytes(pt, p["out_fmt"])
+        # Encrypt (openssl uyumlu: Salted__ + rastgele 8 bayt salt)
+        import os as _os
+        salt = _os.urandom(8)
+        key, iv = _evp_bytes_to_key(pw, salt, md, key_len, 16)
+        ct = AES.new(key, AES.MODE_CBC, iv).encrypt(pad(to_bytes(data, "UTF-8"), 16))
+        return from_bytes(b"Salted__" + salt + ct, p["out_fmt"] if p["out_fmt"] in ("Base64", "Hex") else "Base64")
+
+
 OPERATIONS = [
     AESOp(), DESOp(), DES3Op(), BlowfishOp(), CAST5Op(),
-    RC4Op(), ChaCha20Op(), Salsa20Op(), RSAOp(),
+    RC4Op(), ChaCha20Op(), Salsa20Op(), RSAOp(), OpenSSLAESOp(),
 ]

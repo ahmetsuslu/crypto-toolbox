@@ -717,9 +717,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                              PlayfairOp, FourSquareOp, ColumnarOp, ADFGVXOp, SubstitutionOp)
     from .bitwise import XOROp
     try:
-        from .modern import AESOp, _HAVE
+        from .modern import AESOp, OpenSSLAESOp, _HAVE
+        osl = OpenSSLAESOp() if _HAVE else None
     except Exception:
-        AESOp, _HAVE = None, False
+        AESOp, OpenSSLAESOp, _HAVE, osl = None, None, False, None
 
     s = (s or "").strip()
 
@@ -827,6 +828,18 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                                                 _aes_cbc_iv_prefixed(kval, kfmt, raw)))
                             except Exception:
                                 pass
+        # OpenSSL enc uyumlu AES-256-CBC (Salted__ + EVP_BytesToKey) —
+        # GSMG zarf kuralı: parola = sha256hex(cevap). Ayrıca ham parola=anahtar da denenir.
+        if osl is not None:
+            for pw_label, pw in ((f"sha256hex({ks})", digs["sha256"]), (ks, key)):
+                for infmt in ("Base64", "Hex"):
+                    try:
+                        out.append(("OpenSSL-AES", f"parola={pw_label}, {infmt}",
+                                    osl.run(text, {"direction": "Decrypt", "password": pw,
+                                        "cipher": "aes-256-cbc", "md": "sha256",
+                                        "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                    except Exception:
+                        pass
         return out
 
     best = {}

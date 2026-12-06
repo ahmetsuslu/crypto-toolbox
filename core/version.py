@@ -1,4 +1,4 @@
 """Uygulama sürümü. VERSION dosyasıyla aynı tutulmalıdır."""
-APP_VERSION = "1.7.3"
+APP_VERSION = "1.8.0"
 GITHUB_OWNER = "ahmetsuslu"
 GITHUB_REPO = "crypto-toolbox"
