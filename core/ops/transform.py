@@ -166,4 +166,65 @@ class ABBinaryOp(Operation):
         return "".join(out)
 
 
-OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp()]
+def _spiral_coords(rows, cols):
+    """Saat yönünde, sol-üstten başlayan spiral sıra: (satır, sütun) listesi."""
+    top, left, bottom, right = 0, 0, rows - 1, cols - 1
+    coords = []
+    while top <= bottom and left <= right:
+        for c in range(left, right + 1):
+            coords.append((top, c))
+        top += 1
+        for r in range(top, bottom + 1):
+            coords.append((r, right))
+        right -= 1
+        if top <= bottom:
+            for c in range(right, left - 1, -1):
+                coords.append((bottom, c))
+            bottom -= 1
+        if left <= right:
+            for r in range(bottom, top - 1, -1):
+                coords.append((r, left))
+            left += 1
+    return coords
+
+
+class SpiralOp(Operation):
+    name = "Spiral kodlama"
+    category = "Dönüşüm"
+    description = ("Metni bir ızgaraya satır-satır yazıp spiral (saat yönü, sol-üst) "
+                   "sırayla okur. Decode tersini yapar. Sütun sayısı ayarlanır.")
+
+    def params(self):
+        return [Param("direction", "Yön", "choice", default="Decode",
+                      choices=["Encode", "Decode"]),
+                Param("cols", "Sütun sayısı (0 = karekök)", "int", default=0, minimum=0, maximum=1000),
+                Param("pad", "Dolgu karakteri", "text", default="")]
+
+    def run(self, data, p):
+        text = data
+        n = len(text)
+        if n == 0:
+            return ""
+        import math as _m
+        cols = int(p["cols"]) or max(1, int(round(_m.sqrt(n))))
+        rows = -(-n // cols)
+        pad = (p["pad"] or "")[:1]
+        if pad:
+            text = text + pad * (rows * cols - n)
+        coords = _spiral_coords(rows, cols)
+        m = len(text)
+        # Dolu hücreler = satır-majör ilk m konum (son satır eksik olabilir)
+        filled_spiral = [(r, c) for (r, c) in coords if r * cols + c < m]
+        if p["direction"] == "Encode":
+            # ızgara satır-majör dolu, çıktı spiral sırayla (yalnız dolu hücreler)
+            return "".join(text[r * cols + c] for r, c in filled_spiral)
+        # Decode: spiral sıradaki karakterleri dolu hücrelere yerleştir, satır-majör oku
+        grid = [[""] * cols for _ in range(rows)]
+        for i, (r, c) in enumerate(filled_spiral):
+            if i < m:
+                grid[r][c] = text[i]
+        return "".join(grid[r][c] for r in range(rows) for c in range(cols)
+                        if r * cols + c < m)
+
+
+OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp(), SpiralOp()]

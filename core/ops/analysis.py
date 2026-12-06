@@ -672,6 +672,37 @@ def _pv70(t):
     return t if len(t) <= 70 else t[:70] + "…"
 
 
+def _bytes_from(text, fmt):
+    if fmt == "Base64":
+        t = re.sub(r"\s", "", text)
+        return base64.b64decode(t + "=" * ((4 - len(t) % 4) % 4))
+    if fmt == "Hex":
+        return binascii.unhexlify(re.sub(r"[^0-9a-fA-F]", "", text))
+    return text.encode("utf-8")
+
+
+def _keybytes(kval, kfmt):
+    if kfmt == "Hex":
+        return binascii.unhexlify(kval)
+    return kval.encode("utf-8")
+
+
+def _aes_cbc_iv_prefixed(kval, kfmt, raw):
+    """IV = şifreli metnin ilk 16 baytı olan AES-CBC çözme."""
+    from Crypto.Cipher import AES
+    from Crypto.Util.Padding import unpad
+    kb = _keybytes(kval, kfmt)
+    iv, ct = raw[:16], raw[16:]
+    if not ct or len(ct) % 16:
+        raise ValueError
+    pt = AES.new(kb, AES.MODE_CBC, iv).decrypt(ct)
+    try:
+        pt = unpad(pt, 16)
+    except Exception:
+        pass
+    return pt.decode("utf-8", "replace")
+
+
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                   emit=None, should_stop=None):
     """Gerçek genişlik-önce brute-force.
@@ -696,10 +727,24 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         if emit:
             emit(m)
 
+    from .classical import StraddlingCheckerboardOp
+    from .transform import SpiralOp
     vig, bea, aut, gro = VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp()
     bif, pla, fsq = BifidOp(), PlayfairOp(), FourSquareOp()
     col, adf, sub, xor = ColumnarOp(), ADFGVXOp(), SubstitutionOp(), XOROp()
+    scb, spi = StraddlingCheckerboardOp(), SpiralOp()
     SHIFTS = {"ROT13", "Atbash", "Caesar"}
+
+    def _spiral_dec(t):
+        if len(t) < 4:
+            raise ValueError
+        r = spi.run(t, {"direction": "Decode", "cols": 0, "pad": ""})
+        if r == t:
+            raise ValueError
+        return r
+
+    # brute'a özel kodlama çözücüleri (inline Magic'i etkilemez)
+    brute_keyless = list(DECODERS) + [("Spiral", _spiral_dec)]
 
     def keyed_results(text, key):
         """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler."""
@@ -730,6 +775,16 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     out.append(("Subst.", f"anahtar={ks}", sub.run(text, {"direction": "Decode", "key": key})))
                 except Exception:
                     pass
+        # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
+        ndig = sum(c.isdigit() for c in text)
+        if ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
+            for b1, b2 in ((2, 6), (0, 9), (3, 7)):
+                try:
+                    r = scb.run(text, {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2})
+                    if r:
+                        out.append(("Straddling", f"anahtar={ks}, boş={b1}{b2}", r))
+                except Exception:
+                    pass
         try:
             out.append(("XOR", f"anahtar={ks}", xor.run(text, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
         except Exception:
@@ -750,16 +805,28 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             if len(key.encode("utf-8")) in (16, 24, 32):
                 aes_keys.append((f"{ks}", key, "UTF-8"))
             aes_keys.append((f"md5({ks})", digs["md5"], "Hex"))        # 16 bayt → AES-128
-            aes_keys.append((f"sha256({ks})", digs["sha256"], "Hex"))  # 32 bayt → AES-256
+            aes_keys.append((f"sha256({ks})", digs["sha256"], "Hex"))  # 32 bayt → AES-256 (parola=sha256hex)
+            # İç içe AES-256-CBC zarfları ve ECB; şifreli metin Base64/Hex; IV=0 ve IV=ilk blok
             for klabel, kval, kfmt in aes_keys:
-                for infmt in ("Base64", "Hex"):   # şifreli metin biçimi
-                    try:
-                        out.append(("AES-ECB", f"anahtar={klabel}, {infmt} girdi",
-                                    AESOp().run(text, {"direction": "Decrypt", "key": kval, "key_fmt": kfmt,
-                                        "mode": "ECB", "iv": "", "iv_fmt": "Hex", "padding": True,
-                                        "in_fmt": infmt, "out_fmt": "UTF-8"})))
-                    except Exception:
-                        pass
+                for mode in ("ECB", "CBC"):
+                    for infmt in ("Base64", "Hex"):
+                        try:
+                            out.append((f"AES-{mode}", f"anahtar={klabel}, {infmt}, IV=0",
+                                        AESOp().run(text, {"direction": "Decrypt", "key": kval, "key_fmt": kfmt,
+                                            "mode": mode, "iv": "0" * 32, "iv_fmt": "Hex", "padding": True,
+                                            "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                        except Exception:
+                            pass
+                    # CBC'de IV = şifreli metnin ilk 16 baytı (yaygın zarf biçimi)
+                    if mode == "CBC":
+                        for infmt in ("Base64", "Hex"):
+                            try:
+                                raw = _bytes_from(text, infmt)
+                                if len(raw) > 16:
+                                    out.append(("AES-CBC", f"anahtar={klabel}, {infmt}, IV=ön16",
+                                                _aes_cbc_iv_prefixed(kval, kfmt, raw)))
+                            except Exception:
+                                pass
         return out
 
     best = {}
@@ -801,8 +868,8 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         level_new = []
         for steps, text in frontier:
             root = (not steps)
-            # kodlama çözücüleri
-            for name, fn in DECODERS:
+            # kodlama çözücüleri (+ spiral)
+            for name, fn in brute_keyless:
                 if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
                     truncated = True
                     break
@@ -829,6 +896,8 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
                     truncated = True
                     break
+                if key == text:   # dejenere: Vigenère(T, key=T)=AAAA vb. — atla
+                    continue
                 for nm, params, r in keyed_results(text, key):
                     nodes += 1
                     if level == 0 and root:

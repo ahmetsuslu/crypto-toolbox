@@ -631,10 +631,53 @@ class HillOp(Operation):
         return "".join(out)
 
 
+class StraddlingCheckerboardOp(Operation):
+    name = "Straddling checkerboard"
+    category = "Klasik"
+    description = ("Fraksiyonlama: harfler 1 veya 2 rakamlık kodlara çevrilir. "
+                   "İki 'boş sütun' rakamı, iki ek satırı ön-ekler.")
+
+    def params(self):
+        return [DIR,
+                Param("key", "Anahtar (harf düzeni)", "text", default=""),
+                Param("blank1", "1. boş sütun (0-9)", "int", default=2, minimum=0, maximum=9),
+                Param("blank2", "2. boş sütun (0-9)", "int", default=6, minimum=0, maximum=9)]
+
+    def _board(self, key, b1, b2):
+        if b1 == b2:
+            b2 = (b2 + 1) % 10
+        chars = _square(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") + [".", "/"]  # 28 hücre
+        top_cols = [c for c in range(10) if c not in (b1, b2)]           # 8 sütun
+        enc, dec = {}, {}
+        i = 0
+        for c in top_cols:
+            enc[chars[i]] = str(c); dec[str(c)] = chars[i]; i += 1
+        for pref in (b1, b2):
+            for c in range(10):
+                code = f"{pref}{c}"
+                enc[chars[i]] = code; dec[code] = chars[i]; i += 1
+        return enc, dec, b1, b2
+
+    def run(self, data, p):
+        enc, dec, b1, b2 = self._board(p["key"], p["blank1"], p["blank2"])
+        if p["direction"] == "Encode":
+            return "".join(enc.get(ch, "") for ch in data.upper())
+        digits = "".join(c for c in data if c.isdigit())
+        blanks = {str(b1), str(b2)}
+        out, i = [], 0
+        while i < len(digits):
+            d = digits[i]
+            if d in blanks and i + 1 < len(digits):
+                out.append(dec.get(digits[i:i + 2], "?")); i += 2
+            else:
+                out.append(dec.get(d, "?")); i += 1
+        return "".join(out)
+
+
 OPERATIONS = [
     CaesarOp(), AtbashOp(), AffineOp(),
     VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp(), SubstitutionOp(),
     RailFenceOp(), ColumnarOp(), ScytaleOp(),
     PolybiusOp(), BifidOp(), TrifidOp(), ADFGVXOp(),
-    PlayfairOp(), FourSquareOp(), HillOp(),
+    PlayfairOp(), FourSquareOp(), HillOp(), StraddlingCheckerboardOp(),
 ]
