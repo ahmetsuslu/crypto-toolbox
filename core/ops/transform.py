@@ -445,7 +445,9 @@ class BinaryToTextOp(Operation):
                   choices=["Otomatik tespit", "Manuel"]),
             Param("zero", "0 sembolü (boş = oto)", "text", default=""),
             Param("one", "1 sembolü (boş = oto)", "text", default=""),
-            Param("bits", "Grup bit sayısı", "int", default=8, minimum=1, maximum=32),
+            Param("bits", "Grup bit sayısı", "int", default=8, minimum=1, maximum=32,
+                  help="Manuel modda doğrudan kullanılır. Otomatik modda 8/7/5'in yanı sıra "
+                       "bu değer de denenir (değiştirince yeniden hesaplanır)."),
             Param("order", "Grup içi bit sırası", "choice", default="MSB (normal)",
                   choices=["MSB (normal)", "LSB (grup ters)"]),
             Param("reverse_all", "Önce tüm biti ters çevir", "bool", default=False),
@@ -468,7 +470,7 @@ class BinaryToTextOp(Operation):
             if len(distinct) != 2:
                 return (f"[HATA] İkili dizi tam 2 farklı karakter içermeli; "
                         f"bulunan {len(distinct)}: {''.join(distinct)[:30]}")
-            return self._auto(data, s, distinct, multiline)
+            return self._auto(data, s, distinct, multiline, max(1, int(p["bits"])))
         # Manuel
         zero = (p["zero"] or "")[:1]
         one = (p["one"] or "")[:1]
@@ -501,10 +503,12 @@ class BinaryToTextOp(Operation):
     _LAYOUT_TAG = {"col": " · sütun-majör", "spiral_cw": " · spiral⟳",
                    "spiral_ccw": " · spiral⟲", "row": ""}
 
-    def _auto(self, data, s, distinct, multiline):
+    def _auto(self, data, s, distinct, multiline, user_bits=8):
         from .analysis import _english_score, _printable_ratio
         a, b = distinct
         _SHAPE = (("col", "sütun-majör"), ("spiral_cw", "spiral⟳"), ("spiral_ccw", "spiral⟲"))
+        # Varsayılan 8/7/5 + kullanıcının seçtiği grup bit sayısı (büyükten küçüğe)
+        bpgs = sorted({8, 7, 5, user_bits}, reverse=True)
         cands = []
         n_shapes = 0
         for zero, one in ((a, b), (b, a)):
@@ -529,7 +533,7 @@ class BinaryToTextOp(Operation):
                         add(f"{tag} {r}×{c}", _read_shape(base, r, c, lay))
 
             for label, bits0 in readouts:
-                for bpg in (8, 7, 5):
+                for bpg in bpgs:
                     for lsb in (False, True):
                         for rev in (False, True):
                             txt = _bits_to_text(bits0, bpg, lsb, rev, "ascii", "drop")
@@ -545,7 +549,8 @@ class BinaryToTextOp(Operation):
             head += " · verilen matris + "
         else:
             head += " · "
-        head += f"{n_shapes} olası matris boyutu (satır/sütun/spiral) denendi"
+        head += (f"{n_shapes} olası matris boyutu (satır/sütun/spiral) · "
+                 f"{'/'.join(map(str, bpgs))} bit denendi")
         lines = [head, "# (skora göre en olası ayarlar; manuel modda bu ayarları girebilirsin)", ""]
         for sc, zero, one, label, bpg, lsb, rev, txt in cands[:10]:
             order = "LSB" if lsb else "MSB"
