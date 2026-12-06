@@ -306,16 +306,29 @@ def _dec_ab_binary(t):
                                 "one": "b", "bits": 8, "ignore_case": True})
 
 
+def _alpha_ok(t):
+    """Kaydırmalı şifreler yalnız ağırlıkla harf olan metinlerde anlamlıdır."""
+    nonspace = sum(1 for c in t if not c.isspace())
+    letters = sum(1 for c in t if c.isalpha())
+    return nonspace >= 3 and letters / nonspace >= 0.6
+
+
 def _dec_rot13(t):
+    if not _alpha_ok(t):
+        raise ValueError
     return codecs.decode(t, "rot_13")
 
 
 def _dec_atbash(t):
+    if not _alpha_ok(t):
+        raise ValueError
     return "".join(chr(155 - ord(c)) if c.isupper() else chr(219 - ord(c)) if c.islower() else c
                    for c in t)
 
 
 def _dec_caesar(t):
+    if not _alpha_ok(t):
+        raise ValueError
     dec, _sc, _sh = _best_caesar(t)
     if dec is None:
         raise ValueError
@@ -375,7 +388,7 @@ class AutoAnalyzeOp(Operation):
         s = data.strip()
         if not s:
             return {"empty": True, "profile": [], "note": "", "ranked": [], "brute": [],
-                "top": None, "input": ""}
+                "top": None, "input": "", "sweep": []}
 
         profile = [f"Uzunluk: {len(data)} karakter ({len(s)} boşluksuz-kenar)"]
         charset = set(s)
@@ -434,21 +447,28 @@ class AutoAnalyzeOp(Operation):
         max_nodes = int(p.get("max_nodes", 20000))
         time_budget = float(p.get("time_budget", 3.0))
         decoders = DECODERS if intensive else [d for d in DECODERS if d[0] not in SHIFTS]
+        decoders_deep = [d for d in decoders if d[0] not in SHIFTS]
 
-        # Permütasyon araması: her katmanda TÜM çözücüler, her dal (iyi/kötü ayırt
-        # etmeksizin) genişletilir. Yalnız geçersiz çözümler (biçim/charset uymayan)
-        # ve daha önce görülen metinler elenir; düğüm/zaman bütçesiyle sınırlanır.
+        # İlk tur: TÜM çözücüleri girdiye bir kez uygula (sonucu ne olursa olsun) —
+        # brute-force'un gerçekten tüm algoritmaları denediği görünür olsun.
+        sweep = [(name, _try_text(lambda fn=fn: fn(s))) for name, fn in DECODERS]
+
+        # Permütasyon araması: her katmanda çözücüler, her dal (iyi/kötü ayırt
+        # etmeksizin) genişletilir. Kaydırmalı şifreler (ROT13/Atbash/Caesar) yalnız
+        # 1. katmanda denenir; derin katmanlarda yapısal çözücülere yer açılır.
+        # Yalnız geçersiz/önceden görülen metinler elenir; düğüm/zaman bütçesiyle sınırlı.
         t0 = time.monotonic()
         nodes = 0
         truncated = False
         seen = {s}
         frontier = [([], s)]  # (steps, text)
         for _level in range(depth):
+            use = decoders if _level == 0 else decoders_deep
             nxt = []
             for steps, text in frontier:
                 if not text:
                     continue
-                for name, fn in decoders:
+                for name, fn in use:
                     if nodes >= max_nodes or (time.monotonic() - t0) > time_budget:
                         truncated = True
                         break
@@ -580,7 +600,7 @@ class AutoAnalyzeOp(Operation):
 
         top = p.get("top")
         return {"empty": False, "profile": profile, "note": note,
-                "ranked": ranked, "brute": brute, "input": s,
+                "ranked": ranked, "brute": brute, "input": s, "sweep": sweep,
                 "top": None if top is None else int(top)}
 
     @staticmethod
@@ -606,6 +626,11 @@ class AutoAnalyzeOp(Operation):
             for algo, params, txt in st["brute"]:
                 pstr = f" [{params}]" if params and params != "—" else ""
                 out.append(f"• {algo}{pstr} → {_short(txt)}")
+        if st.get("sweep"):
+            ok_n = sum(1 for _n, r in st["sweep"] if r is not None)
+            out += ["", f"=== İLK TUR — tüm çözücüler girdiye ({ok_n}/{len(st['sweep'])}) ==="]
+            for name, res in st["sweep"]:
+                out.append(f"• {name}: {_short(res) if res is not None else '(uygulanamadı)'}")
         return "\n".join(out)
 
 

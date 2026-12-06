@@ -235,22 +235,26 @@ class MainWindow(QMainWindow):
             self.statusBar().addPermanentWidget(self._update_label)
         self._update_label.setText(
             f'<a href="{url}" style="color:#d9534f;">🔔 Yeni sürüm v{latest} — indir</a>')
+        self.statusBar().showMessage(f"Yeni sürüm mevcut: v{latest}", 6000)
         if self._manual_check:
             QMessageBox.information(self, "Güncelleme",
                                     f"Yeni sürüm mevcut: v{latest}\n"
                                     f"Mevcut sürüm: v{APP_VERSION}\n\nİndirmek için: {url}")
+        self._manual_check = False
 
     def _on_up_to_date(self, cur):
+        self.statusBar().showMessage(f"✔ En güncel sürüm (v{cur})", 4000)
         if self._manual_check:
             QMessageBox.information(self, "Güncelleme",
                                     f"En güncel sürümü kullanıyorsunuz (v{cur}).")
-        else:
-            self.statusBar().showMessage(f"Sürüm güncel (v{cur})", 4000)
+        self._manual_check = False
 
     def _on_update_failed(self, err):
+        self.statusBar().showMessage("Güncelleme denetimi başarısız (bağlantı yok?)", 4000)
         if self._manual_check:
             QMessageBox.warning(self, "Güncelleme",
                                 f"Güncelleme denetimi başarısız:\n{err}")
+        self._manual_check = False
 
     def _about(self):
         QMessageBox.about(self, "Hakkında",

@@ -88,6 +88,25 @@ class RichOutput(QTextEdit):
             self._w(res.replace("\n", "⏎"), tok, tip=f"Algoritma: {algo}  (tıkla → tüm akış)", steps=steps)
         self._w("\n", steps=steps)
 
+    def _render_sweep(self, sweep):
+        head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
+        hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
+        grey = QTextCharFormat(); grey.setForeground(QColor("#777"))
+        ok_n = sum(1 for _n, r in sweep if r is not None)
+        self._w(f"\nİLK TUR — tüm çözücüler girdiye uygulandı  ", head)
+        self._w(f"({ok_n}/{len(sweep)} uygulandı)\n", hint)
+        for name, res in sweep:
+            self._w("  • ")
+            lab = QTextCharFormat(); lab.setFontUnderline(True)
+            if res is None:
+                lab.setForeground(QColor("#777"))
+                self._w(name, lab, tip=f"Algoritma: {name}")
+                self._w("  (bu girdiye uygulanamadı)\n", grey)
+            else:
+                lab.setForeground(QColor("#6cf"))
+                self._w(name, lab, tip=f"Algoritma: {name}")
+                self._w(": " + res.replace("\n", "⏎") + "\n")
+
     def _finish(self):
         self._cur.movePosition(self._cur.MoveOperation.Start)
         self.setTextCursor(self._cur)
@@ -128,6 +147,9 @@ class RichOutput(QTextEdit):
                 lab = QTextCharFormat(); lab.setForeground(QColor("#c08cff")); lab.setFontUnderline(True)
                 self._w(f"{algo}", lab, tip=f"Algoritma: {algo}\nParametre: {params or '—'}")
                 self._w(f": {txt.replace(chr(10), '⏎')}\n")
+
+        if st.get("sweep"):
+            self._render_sweep(st["sweep"])
         self._finish()
 
     # -------------------------------------------------- Tam brute-force görünümü
@@ -160,4 +182,7 @@ class RichOutput(QTextEdit):
                 if key:
                     self._w(f"   [anahtar: {key}]", kf)
                 self._w("\n")
+
+        if res.get("sweep"):
+            self._render_sweep(res["sweep"])
         self._finish()

@@ -31,6 +31,7 @@ class BruteWorker(QThread):
         agg_ranked = {}   # nihai_metin -> (skor, steps, key)
         agg_brute = {}    # metin -> (algo, params, key)
         profile = []
+        sweep = []
         total = len(self.keys)
         for i, key in enumerate(self.keys, 1):
             if self.isInterruptionRequested():
@@ -45,6 +46,8 @@ class BruteWorker(QThread):
                 continue
             if not profile:
                 profile = st.get("profile", [])
+            if not sweep:
+                sweep = st.get("sweep", [])
             for score, steps in st.get("ranked", []):
                 final = steps[-1][2]
                 if final not in agg_ranked or score > agg_ranked[final][0]:
@@ -58,7 +61,7 @@ class BruteWorker(QThread):
         brute = [(algo, params, txt, key) for txt, (algo, params, key) in agg_brute.items()]
         self.done.emit({
             "profile": profile, "keys": self.keys, "depth": self.depth,
-            "ranked": ranked, "brute": brute, "input": self.text,
+            "ranked": ranked, "brute": brute, "input": self.text, "sweep": sweep,
         })
 
 
