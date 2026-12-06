@@ -26,7 +26,8 @@ from .brute import BruteForceDialog
 from .flow import FlowDialog
 
 
-# ★ GSMG — puzzle'a özel araçlar (ağaçta kısayol grubu; asıl kategorileri değişmez)
+# ★ GSMG — favori araçların İLK varsayılan listesi. Kullanıcı ağaçta sağ-tıkla
+# ekleyip çıkarabilir; seçimi QSettings'te "favorites" altında kalıcıdır.
 GSMG_TOOLS = [
     "★ Otomatik analiz (Magic)",
     "OpenSSL AES (enc -pass)", "AES",
@@ -52,6 +53,7 @@ class MainWindow(QMainWindow):
         self.current_step = None   # düzenlenen reçete adımı (dict) ya da None
         self.recipe = []           # kök düğümler: [{op, values, input, result, children, parent}]
         self.recipe_src = ""       # reçetenin başlangıç girdisi (girdi kutusundan ayrı)
+        self.favorites = self._load_favorites()   # ★ GSMG favori araçları (kullanıcı düzenler)
         self._item_for = {}        # id(node) -> QTreeWidgetItem
         self._node_by_id = {}      # id(node) -> node dict (UserRole'de id saklanır)
         self._manual_check = False
@@ -80,6 +82,8 @@ class MainWindow(QMainWindow):
         self.tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
         self.tree.setColumnWidth(1, 26)
         self.tree.currentItemChanged.connect(self._on_select)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tool_menu)
         lv.addWidget(self.search)
         lv.addWidget(self.tree)
         self.count_lbl = QLabel()
@@ -587,16 +591,65 @@ class MainWindow(QMainWindow):
             self.pinboard.add_item(text)
             self.statusBar().showMessage("Panoya eklendi")
 
+    # ------------------------------------------------- GSMG favorileri
+    def _load_favorites(self):
+        st = self._settings()
+        raw = st.value("favorites", None)
+        if raw is None:
+            return list(GSMG_TOOLS)          # ilk çalıştırma: varsayılan GSMG listesi
+        try:
+            fav = json.loads(raw)
+            if isinstance(fav, list):
+                return [str(x) for x in fav]
+        except Exception:
+            pass
+        return list(GSMG_TOOLS)
+
+    def _save_favorites(self):
+        self._settings().setValue("favorites", json.dumps(self.favorites, ensure_ascii=False))
+
+    def _set_favorite(self, name, add):
+        if add and name not in self.favorites:
+            self.favorites.append(name)
+        elif not add and name in self.favorites:
+            self.favorites.remove(name)
+        else:
+            return
+        self._save_favorites()
+        cur = self.current_op.name if self.current_op else None
+        self._populate_tree()
+        if cur:
+            self._select_tool_by_name(cur)
+        self.statusBar().showMessage(
+            ("★ GSMG favorilerine eklendi: " if add else "☆ GSMG favorilerinden çıkarıldı: ") + name)
+
+    def _tool_menu(self, pos):
+        it = self.tree.itemAt(pos)
+        if it is None:
+            return
+        name = it.data(0, Qt.UserRole)
+        if not name:          # kategori / grup başlığı
+            return
+        menu = QMenu(self)
+        if name in self.favorites:
+            menu.addAction("☆ GSMG favorilerinden çıkar", lambda: self._set_favorite(name, False))
+        else:
+            menu.addAction("★ GSMG favorilerine ekle", lambda: self._set_favorite(name, True))
+        menu.addSeparator()
+        menu.addAction("+ Reçeteye kök adım ekle", lambda: self._add_to_recipe(name, as_child=False))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
     def _populate_tree(self):
         self.tree.clear()
         total = 0
-        # ★ GSMG — ilgili araçların kısayolu (asıl kategorilerinden taşınmaz)
+        # ★ GSMG — favori araçların kısayol grubu (sağ-tıkla ekle/çıkar; asıl kategoriler değişmez)
         present = {o.name for o in self.registry.all()}
-        gsmg = [n for n in GSMG_TOOLS if n in present]
+        gsmg = [n for n in self.favorites if n in present]
         if gsmg:
-            g = QTreeWidgetItem(["★ GSMG"])
+            g = QTreeWidgetItem([f"★ GSMG favorileri ({len(gsmg)})"])
             f = g.font(0); f.setBold(True); g.setFont(0, f)
-            g.setToolTip(0, "GSMG puzzle için derlenmiş araçlar. Tam Brute-Force: alttaki 🔨 butonu.")
+            g.setToolTip(0, "GSMG favori araçları. Araca sağ-tıkla ekle/çıkar. "
+                            "Tam Brute-Force: alttaki 🔨 butonu.")
             self.tree.addTopLevelItem(g)
             for n in gsmg:
                 ch = QTreeWidgetItem([n])
