@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget,
     QTreeWidgetItem, QPlainTextEdit, QLineEdit, QPushButton, QLabel,
     QScrollArea, QGroupBox, QCheckBox, QApplication, QDockWidget,
-    QListWidget, QHeaderView,
+    QListWidget, QHeaderView, QComboBox, QMenu, QCompleter,
 )
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtCore import Qt, QSettings, QTimer, QUrl
@@ -83,29 +83,73 @@ class MainWindow(QMainWindow):
         self.count_lbl.setStyleSheet("color:#888;")
         lv.addWidget(self.count_lbl)
 
-        recipe_box = QGroupBox("🧪 Reçete / işlem ağacı — + seçili düğüme çocuk ekler")
+        recipe_box = QGroupBox("🧪 Reçete / işlem ağacı")
         rlv = QVBoxLayout(recipe_box)
         rlv.setContentsMargins(6, 4, 6, 6)
+        rlv.setSpacing(4)
+
+        # --- araç seç + ekle satırı ---
+        addrow = QHBoxLayout()
+        addrow.setSpacing(4)
+        self.recipe_pick = QComboBox()
+        self.recipe_pick.setEditable(True)
+        self.recipe_pick.setInsertPolicy(QComboBox.NoInsert)
+        self.recipe_pick.addItems([o.name for o in self.registry.all()])
+        self.recipe_pick.setCurrentIndex(-1)
+        self.recipe_pick.lineEdit().setPlaceholderText("araç ara / seç…")
+        comp = QCompleter([o.name for o in self.registry.all()], self)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchContains)
+        self.recipe_pick.setCompleter(comp)
+        self.add_root_btn = QPushButton("+ Kök")
+        self.add_root_btn.setToolTip("Seçili aracı yeni bir KÖK adım olarak ekler.")
+        self.add_root_btn.clicked.connect(lambda: self._add_picked(as_child=False))
+        self.add_child_btn = QPushButton("⤷ Alt dal")
+        self.add_child_btn.setToolTip("Seçili aracı, ağaçta seçili düğümün ÇOCUĞU olarak ekler "
+                                      "(dallanma). Önce ağaçtan bir düğüm seçin.")
+        self.add_child_btn.clicked.connect(lambda: self._add_picked(as_child=True))
+        addrow.addWidget(self.recipe_pick, 1)
+        addrow.addWidget(self.add_root_btn)
+        addrow.addWidget(self.add_child_btn)
+        rlv.addLayout(addrow)
+
+        # --- ağaç ---
         self.recipe_tree = QTreeWidget()
         self.recipe_tree.setHeaderHidden(True)
-        self.recipe_tree.setToolTip("Bir düğüme tıkla → girdi/param/çıktı ortada.\n"
-                                    "Dallandırmak için: bir düğümü seç, ağaçtan + ile çocuk ekle "
-                                    "(aynı düğüme 2. çocuk = dal).")
+        self.recipe_tree.setMinimumHeight(140)
+        self.recipe_tree.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.recipe_tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.recipe_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.recipe_tree.customContextMenuRequested.connect(self._recipe_menu)
+        self.recipe_tree.setToolTip(
+            "Düğüme tıkla → girdi/param/çıktı ortada yüklenir; çocuk düğümün girdisi "
+            "ebeveyninin çıktısıdır.\nDallandırmak için düğümü seç, üstten araç seçip "
+            "'⤷ Alt dal' de (aynı düğüme 2+ çocuk = dal).\nSağ tık: ekle/taşı/sil.")
         self.recipe_tree.currentItemChanged.connect(self._load_node)
-        rlv.addWidget(self.recipe_tree)
+        rlv.addWidget(self.recipe_tree, 1)
+
+        # --- taşı / sil satırı ---
         rrow = QHBoxLayout()
-        self.step_del = QPushButton("✕ Düğümü sil")
+        rrow.setSpacing(4)
+        self.step_up = QPushButton("↑")
+        self.step_up.setToolTip("Düğümü kardeşleri arasında yukarı taşı")
+        self.step_up.setMaximumWidth(34)
+        self.step_up.clicked.connect(lambda: self._move_node(-1))
+        self.step_down = QPushButton("↓")
+        self.step_down.setToolTip("Düğümü kardeşleri arasında aşağı taşı")
+        self.step_down.setMaximumWidth(34)
+        self.step_down.clicked.connect(lambda: self._move_node(1))
+        self.step_del = QPushButton("✕ Sil")
+        self.step_del.setToolTip("Seçili düğümü (ve altındaki dalı) sil")
         self.step_del.clicked.connect(self._step_remove)
-        self.recipe_clear = QPushButton("Temizle")
-        self.recipe_clear.clicked.connect(self._recipe_clear)
-        rrow.addWidget(self.step_del); rrow.addStretch(); rrow.addWidget(self.recipe_clear)
-        rlv.addLayout(rrow)
-        rrow2 = QHBoxLayout()
         self.recipe_run = QPushButton("▶ Çalıştır")
         self.recipe_run.clicked.connect(self._run_recipe)
-        self.recipe_live = QCheckBox("Canlı")
-        rrow2.addWidget(self.recipe_run); rrow2.addWidget(self.recipe_live); rrow2.addStretch()
-        rlv.addLayout(rrow2)
+        self.recipe_clear = QPushButton("Temizle")
+        self.recipe_clear.clicked.connect(self._recipe_clear)
+        rrow.addWidget(self.step_up); rrow.addWidget(self.step_down)
+        rrow.addWidget(self.step_del); rrow.addStretch()
+        rrow.addWidget(self.recipe_run); rrow.addWidget(self.recipe_clear)
+        rlv.addLayout(rrow)
 
         left = QSplitter(Qt.Vertical)
         left.setObjectName("leftSplit")
@@ -538,19 +582,33 @@ class MainWindow(QMainWindow):
         return {"op": op, "values": self._default_values(op), "input": "",
                 "result": None, "children": [], "parent": parent}
 
-    def _add_to_recipe(self, name):
+    def _add_to_recipe(self, name, as_child=True):
+        """Araç ekler. as_child=True ve bir düğüm seçiliyse ona ÇOCUK (dal) olarak,
+        aksi halde yeni KÖK adım olarak. Reçete her eklemeden sonra çalıştırılır."""
         op = self.registry.get(name)
-        parent = self.current_step if isinstance(self.current_step, dict) else None
+        if op is None:
+            self.statusBar().showMessage(f"Araç bulunamadı: {name}")
+            return
+        parent = self.current_step if (as_child and isinstance(self.current_step, dict)) else None
         node = self._new_node(op, parent)
         if parent is None:
             self.recipe.append(node)
         else:
             parent["children"].append(node)
         self._rebuild_recipe_tree(select=node)
-        if self.recipe_live.isChecked():
-            self._run_recipe()
+        self._run_recipe()
         self.statusBar().showMessage(
-            f"Eklendi: {name}" + ("" if parent is None else " (çocuk → dal)"))
+            f"Eklendi: {op.name}" + ("" if parent is None else f" (→ {parent['op'].name} dalı)"))
+
+    def _add_picked(self, as_child):
+        name = self.recipe_pick.currentText().strip()
+        if not name:
+            self.statusBar().showMessage("Önce üstteki kutudan bir araç seçin")
+            return
+        if as_child and not isinstance(self.current_step, dict):
+            self.statusBar().showMessage("Alt dal için önce ağaçtan bir düğüm seçin")
+            return
+        self._add_to_recipe(name, as_child=as_child)
 
     def _node_label(self, node):
         res = node.get("result")
@@ -609,7 +667,8 @@ class MainWindow(QMainWindow):
         self.op_desc.setText(node["op"].description or "")
         self.params.build(node["op"])
         self.params.set_values(node["values"])
-        self._sync_node_view()
+        # Ağacı baştan çalıştır: ebeveyn sonuçları taze olsun, çocuk girdisi dolsun.
+        self._run_recipe()
 
     def _sync_node_view(self):
         node = self.current_step
@@ -625,47 +684,83 @@ class MainWindow(QMainWindow):
         self.output.setPlainText(node.get("result") or "")
 
     def _on_input_changed(self):
+        # Girdi kutusu yalnız KÖK bağlamında reçete kaynağıdır (çocuk düğümde salt-okunur).
         if self.current_step is None:
             self.recipe_src = self.input.toPlainText()
             self._maybe_live()
-            self._maybe_recipe_live()
+            if self.recipe:
+                self._run_recipe()
         elif isinstance(self.current_step, dict) and self.current_step["parent"] is None:
             self.recipe_src = self.input.toPlainText()
-            if self.recipe_live.isChecked():
-                self._run_recipe()
+            self._run_recipe()
 
     def _after_param_edit(self):
         if isinstance(self.current_step, dict):
             self.current_step["values"] = self.params.values()
-            if self.recipe_live.isChecked():
-                self._run_recipe()
+            self._run_recipe()
         else:
             self._auto_run()
+
+    def _move_node(self, delta):
+        """Seçili düğümü kardeşleri arasında yukarı (-1) / aşağı (+1) taşır."""
+        node = self.current_step
+        if not isinstance(node, dict):
+            self.statusBar().showMessage("Taşımak için ağaçtan bir düğüm seçin")
+            return
+        siblings = node["parent"]["children"] if node["parent"] else self.recipe
+        i = siblings.index(node)
+        j = i + delta
+        if 0 <= j < len(siblings):
+            siblings[i], siblings[j] = siblings[j], siblings[i]
+            self._rebuild_recipe_tree(select=node)
+            self._run_recipe()
+
+    def _recipe_menu(self, pos):
+        it = self.recipe_tree.itemAt(pos)
+        menu = QMenu(self)
+        name = self.recipe_pick.currentText().strip()
+        if it is not None:
+            node = self._node_by_id.get(it.data(0, Qt.UserRole))
+            self.recipe_tree.setCurrentItem(it)  # bağlamı seçili düğüme getir
+            if name:
+                menu.addAction(f"⤷ '{name}' alt dal ekle",
+                               lambda: self._add_to_recipe(name, as_child=True))
+            menu.addSeparator()
+            menu.addAction("↑ Yukarı taşı", lambda: self._move_node(-1))
+            menu.addAction("↓ Aşağı taşı", lambda: self._move_node(1))
+            menu.addAction("✕ Sil (dalıyla)", self._step_remove)
+        if name:
+            menu.addSeparator()
+            menu.addAction(f"+ '{name}' kök adım ekle",
+                           lambda: self._add_to_recipe(name, as_child=False))
+        if not menu.isEmpty():
+            menu.exec(self.recipe_tree.viewport().mapToGlobal(pos))
 
     def _step_remove(self):
         node = self.current_step
         if not isinstance(node, dict):
+            self.statusBar().showMessage("Silmek için ağaçtan bir düğüm seçin")
             return
         parent = node["parent"]
         (parent["children"] if parent else self.recipe).remove(node)
         self.current_step = None
         self._rebuild_recipe_tree()
-        if self.recipe_live.isChecked():
-            self._run_recipe()
+        self._run_recipe()
 
     def _recipe_clear(self):
         self.recipe = []
         self.current_step = None
         self._rebuild_recipe_tree()
+        self.output.clear()
         self.statusBar().showMessage("Reçete temizlendi")
 
     def _maybe_recipe_live(self):
-        if self.recipe_live.isChecked() and self.recipe:
+        if self.recipe:
             self._run_recipe()
 
     def _run_recipe(self):
         if not self.recipe:
-            self.statusBar().showMessage("Reçete boş — ağaçta + ile düğüm ekleyin")
+            self.statusBar().showMessage("Reçete boş — üstten araç seçip '+ Kök' ile ekleyin")
             return
 
         def run_node(node, src):
