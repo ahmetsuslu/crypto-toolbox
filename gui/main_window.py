@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget,
     QTreeWidgetItem, QPlainTextEdit, QLineEdit, QPushButton, QLabel,
     QScrollArea, QGroupBox, QCheckBox, QApplication, QDockWidget,
+    QListWidget, QHeaderView,
 )
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtCore import Qt, QSettings, QTimer, QUrl
@@ -20,7 +21,6 @@ from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
 from .flow import FlowDialog
-from .recipe import RecipeDialog
 
 
 # ★ GSMG — puzzle'a özel araçlar (ağaçta kısayol grubu; asıl kategorileri değişmez)
@@ -46,6 +46,8 @@ class MainWindow(QMainWindow):
         self.resize(1180, 760)
         self.registry = build_registry()
         self.current_op = None
+        self.current_step = None   # düzenlenen reçete adımı (dict) ya da None
+        self.recipe = []           # [{op, values, result}]
         self._manual_check = False
         self._update_label = None
         self._build_ui()
@@ -57,21 +59,60 @@ class MainWindow(QMainWindow):
         mono = QFont("Consolas")
         mono.setStyleHint(QFont.Monospace)
 
-        # Sol: arama + ağaç
-        left = QWidget()
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(6, 6, 6, 6)
+        # Sol: üstte araç ağacı (+ butonlu), altta reçete listesi
+        tree_w = QWidget()
+        lv = QVBoxLayout(tree_w)
+        lv.setContentsMargins(6, 6, 6, 2)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Araç ara…")
         self.search.textChanged.connect(self._filter_tree)
         self.tree = QTreeWidget()
+        self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.tree.setColumnWidth(1, 26)
         self.tree.currentItemChanged.connect(self._on_select)
         lv.addWidget(self.search)
         lv.addWidget(self.tree)
         self.count_lbl = QLabel()
         self.count_lbl.setStyleSheet("color:#888;")
         lv.addWidget(self.count_lbl)
+
+        recipe_box = QGroupBox("🧪 Reçete (işlem ağacı) — ağaçta + ile ekle")
+        rlv = QVBoxLayout(recipe_box)
+        rlv.setContentsMargins(6, 4, 6, 6)
+        self.recipe_list = QListWidget()
+        self.recipe_list.setToolTip("Bir adıma tıkla → parametreleri ortada açılır")
+        self.recipe_list.currentRowChanged.connect(self._load_step)
+        rlv.addWidget(self.recipe_list)
+        rrow = QHBoxLayout()
+        self.step_up = QPushButton("↑"); self.step_down = QPushButton("↓"); self.step_del = QPushButton("✕")
+        for b in (self.step_up, self.step_down, self.step_del):
+            b.setMaximumWidth(34)
+        self.step_up.clicked.connect(self._step_up)
+        self.step_down.clicked.connect(self._step_down)
+        self.step_del.clicked.connect(self._step_remove)
+        self.recipe_clear = QPushButton("Temizle")
+        self.recipe_clear.clicked.connect(self._recipe_clear)
+        rrow.addWidget(self.step_up); rrow.addWidget(self.step_down); rrow.addWidget(self.step_del)
+        rrow.addStretch(); rrow.addWidget(self.recipe_clear)
+        rlv.addLayout(rrow)
+        rrow2 = QHBoxLayout()
+        self.recipe_run = QPushButton("▶ Reçeteyi çalıştır")
+        self.recipe_run.clicked.connect(self._run_recipe)
+        self.recipe_live = QCheckBox("Canlı")
+        rrow2.addWidget(self.recipe_run); rrow2.addWidget(self.recipe_live); rrow2.addStretch()
+        rlv.addLayout(rrow2)
+
+        left = QSplitter(Qt.Vertical)
+        left.setObjectName("leftSplit")
+        left.addWidget(tree_w)
+        left.addWidget(recipe_box)
+        left.setStretchFactor(0, 3)
+        left.setStretchFactor(1, 2)
+        self.left_split = left
 
         # Orta: girdi / parametreler / çıktı
         center = QWidget()
@@ -133,7 +174,7 @@ class MainWindow(QMainWindow):
         reset_row.addWidget(self.reset_btn)
         pbl.addLayout(reset_row)
         self.params = ParamPanel()
-        self.params.changed.connect(self._auto_run)
+        self.params.changed.connect(self._after_param_edit)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.params)
@@ -150,9 +191,6 @@ class MainWindow(QMainWindow):
                                   "panodaki her nesneyi anahtar olarak kullanarak geçirir; "
                                   "sonucu ayrı pencerede gösterir.")
         self.brute_btn.clicked.connect(self._run_brute)
-        self.recipe_btn = QPushButton("🧪 Reçete")
-        self.recipe_btn.setToolTip("İşlem ağacı: araçları sırayla zincirle (girdi→adım→adım→çıktı)")
-        self.recipe_btn.clicked.connect(self._open_recipe)
         self.swap_btn = QPushButton("⇅ Çıktıyı girdiye taşı")
         self.swap_btn.clicked.connect(self._swap)
         self.pin_out_btn = QPushButton("📌 Çıktıyı panoya")
@@ -165,7 +203,6 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.run_btn)
         btn_row.addWidget(self.live_chk)
         btn_row.addWidget(self.brute_btn)
-        btn_row.addWidget(self.recipe_btn)
         btn_row.addStretch()
         btn_row.addWidget(self.swap_btn)
         btn_row.addWidget(self.pin_out_btn)
@@ -212,8 +249,9 @@ class MainWindow(QMainWindow):
         self.dock.setMinimumWidth(240)
         self.addDockWidget(Qt.RightDockWidgetArea, self.dock)
 
-        # Girdi değişince de canlı mod tetiklensin
+        # Girdi değişince de canlı mod tetiklensin (tek araç veya reçete)
         self.input.textChanged.connect(self._maybe_live)
+        self.input.textChanged.connect(self._maybe_recipe_live)
         self.statusBar().showMessage("Hazır")
         self._restore_window_state()
         # Normal çıkışta da kaydet (closeEvent tetiklenmese bile)
@@ -314,6 +352,9 @@ class MainWindow(QMainWindow):
         ios = st.value("ioSplit")
         if ios is not None:
             self.io_split.restoreState(ios)    # girdi/parametre/çıktı bölme oranları
+        ls = st.value("leftSplit")
+        if ls is not None:
+            self.left_split.restoreState(ls)   # ağaç/reçete bölme oranı
         last = st.value("lastTool", "", type=str)
         if last:
             self._select_tool_by_name(last)    # çıktı taze olarak yeniden hesaplanır
@@ -333,6 +374,7 @@ class MainWindow(QMainWindow):
         st.setValue("windowState", self.saveState())
         st.setValue("mainSplit", self.main_split.saveState())
         st.setValue("ioSplit", self.io_split.saveState())
+        st.setValue("leftSplit", self.left_split.saveState())
         st.setValue("live", self.live_chk.isChecked())
         st.setValue("useGlobalKey", self.use_global_key.isChecked())
         st.setValue("globalKey", self.global_key.text())
@@ -355,7 +397,7 @@ class MainWindow(QMainWindow):
         if self.use_global_key.isChecked():
             self.params.set_key(self.global_key.text())
         self.statusBar().showMessage("Parametreler varsayılana döndürüldü")
-        self._auto_run()
+        self._after_param_edit()
 
     def _open_flow(self, steps, input_text):
         self._flow_dlg = FlowDialog(steps, input_text, self)
@@ -365,12 +407,6 @@ class MainWindow(QMainWindow):
         self.use_global_key.setChecked(True)
         self.global_key.setText(text)   # _apply_global_key tetiklenir
         self.statusBar().showMessage("Genel anahtar panodan ayarlandı")
-
-    def _open_recipe(self):
-        self._recipe_dlg = RecipeDialog(self.registry, self.input.toPlainText(), self)
-        self._recipe_dlg.send_to_pin.connect(self.pinboard.add_item)
-        self._recipe_dlg.show()
-        self._recipe_dlg.raise_()
 
     def _run_brute(self):
         text = self.input.toPlainText().strip()
@@ -418,22 +454,24 @@ class MainWindow(QMainWindow):
             g = QTreeWidgetItem(["★ GSMG"])
             f = g.font(0); f.setBold(True); g.setFont(0, f)
             g.setToolTip(0, "GSMG puzzle için derlenmiş araçlar. Tam Brute-Force: alttaki 🔨 butonu.")
+            self.tree.addTopLevelItem(g)
             for n in gsmg:
                 ch = QTreeWidgetItem([n])
                 ch.setData(0, Qt.UserRole, n)
                 g.addChild(ch)
-            self.tree.addTopLevelItem(g)
+                self.tree.setItemWidget(ch, 1, self._make_plus(n))
             g.setExpanded(True)
         for cat in self.registry.categories():
             parent = QTreeWidgetItem([cat])
             parent.setExpanded(True)
             f = parent.font(0); f.setBold(True); parent.setFont(0, f)
+            self.tree.addTopLevelItem(parent)
             for op in self.registry.by_category(cat):
                 child = QTreeWidgetItem([op.name])
                 child.setData(0, Qt.UserRole, op.name)
                 parent.addChild(child)
+                self.tree.setItemWidget(child, 1, self._make_plus(op.name))
                 total += 1
-            self.tree.addTopLevelItem(parent)
         self.tree.expandAll()
         self.count_lbl.setText(f"{total} araç · {len(self.registry.categories())} kategori")
 
@@ -456,6 +494,11 @@ class MainWindow(QMainWindow):
         name = cur.data(0, Qt.UserRole)
         if not name:
             return
+        # Araç seçimi reçete-adım düzenleme modundan çıkar
+        self.current_step = None
+        self.recipe_list.blockSignals(True)
+        self.recipe_list.setCurrentRow(-1)
+        self.recipe_list.blockSignals(False)
         self.current_op = self.registry.get(name)
         self.op_title.setText(self.current_op.name)
         self.op_desc.setText(self.current_op.description or "")
@@ -464,10 +507,134 @@ class MainWindow(QMainWindow):
             self.params.set_key(self.global_key.text())
         self._auto_run()
 
+    # --------------------------------------------------------------- reçete
+    def _make_plus(self, name):
+        b = QPushButton("+")
+        b.setFixedSize(20, 18)
+        b.setToolTip("Reçeteye ekle")
+        b.clicked.connect(lambda: self._add_to_recipe(name))
+        return b
+
+    def _default_values(self, op):
+        d = {}
+        for prm in op.params():
+            if prm.ptype == "bool":
+                d[prm.name] = bool(prm.default)
+            elif prm.ptype in ("int", "float"):
+                d[prm.name] = prm.default or 0
+            elif prm.ptype == "choice":
+                d[prm.name] = prm.default or (prm.choices[0] if prm.choices else "")
+            else:
+                d[prm.name] = prm.default if prm.default is not None else ""
+        return d
+
+    def _add_to_recipe(self, name):
+        op = self.registry.get(name)
+        self.recipe.append({"op": op, "values": self._default_values(op), "result": None})
+        self._refresh_recipe()
+        self.recipe_list.setCurrentRow(len(self.recipe) - 1)   # yeni adımı seç → params ortada
+        if self.recipe_live.isChecked():
+            self._run_recipe()
+        self.statusBar().showMessage(f"Reçeteye eklendi: {name}")
+
+    def _refresh_recipe(self):
+        cur = self.recipe_list.currentRow()
+        self.recipe_list.blockSignals(True)
+        self.recipe_list.clear()
+        for i, st in enumerate(self.recipe, 1):
+            res = st.get("result")
+            prev = ""
+            if res:
+                r = res.replace("\n", "⏎")
+                prev = "  → " + (r[:34] + "…" if len(r) > 34 else r)
+            self.recipe_list.addItem(f"{i}. {st['op'].name}{prev}")
+        if 0 <= cur < self.recipe_list.count():
+            self.recipe_list.setCurrentRow(cur)
+        self.recipe_list.blockSignals(False)
+
+    def _load_step(self, row):
+        if row < 0 or row >= len(self.recipe):
+            return
+        self.tree.blockSignals(True)
+        self.tree.setCurrentItem(None)
+        self.tree.blockSignals(False)
+        st = self.recipe[row]
+        self.current_step = st
+        self.current_op = st["op"]
+        self.op_title.setText(f"Reçete adımı {row + 1}: {st['op'].name}")
+        self.op_desc.setText(st["op"].description or "")
+        self.params.build(st["op"])
+        self.params.set_values(st["values"])
+
+    def _after_param_edit(self):
+        # Parametre değişimi: reçete adımı düzenleniyorsa adıma kaydet, değilse tek-araç
+        if self.current_step is not None:
+            self.current_step["values"] = self.params.values()
+            self._refresh_recipe()
+            if self.recipe_live.isChecked():
+                self._run_recipe()
+        else:
+            self._auto_run()
+
+    def _step_up(self):
+        i = self.recipe_list.currentRow()
+        if i > 0:
+            self.recipe[i - 1], self.recipe[i] = self.recipe[i], self.recipe[i - 1]
+            self._refresh_recipe()
+            self.recipe_list.setCurrentRow(i - 1)
+            if self.recipe_live.isChecked():
+                self._run_recipe()
+
+    def _step_down(self):
+        i = self.recipe_list.currentRow()
+        if 0 <= i < len(self.recipe) - 1:
+            self.recipe[i + 1], self.recipe[i] = self.recipe[i], self.recipe[i + 1]
+            self._refresh_recipe()
+            self.recipe_list.setCurrentRow(i + 1)
+            if self.recipe_live.isChecked():
+                self._run_recipe()
+
+    def _step_remove(self):
+        i = self.recipe_list.currentRow()
+        if 0 <= i < len(self.recipe):
+            del self.recipe[i]
+            self.current_step = None
+            self._refresh_recipe()
+            if self.recipe_live.isChecked():
+                self._run_recipe()
+
+    def _recipe_clear(self):
+        self.recipe = []
+        self.current_step = None
+        self._refresh_recipe()
+        self.statusBar().showMessage("Reçete temizlendi")
+
+    def _maybe_recipe_live(self):
+        if self.recipe_live.isChecked() and self.recipe:
+            self._run_recipe()
+
+    def _run_recipe(self):
+        if not self.recipe:
+            self.statusBar().showMessage("Reçete boş — ağaçta + ile adım ekleyin")
+            return
+        text = self.input.toPlainText()
+        ok = True
+        for st in self.recipe:
+            try:
+                text = st["op"].run(text, st["values"])
+                st["result"] = text
+            except Exception as e:
+                st["result"] = f"[HATA] {type(e).__name__}: {e}"
+                ok = False
+                break
+        self._refresh_recipe()
+        self.output.setPlainText(text if ok else "(reçete bir adımda hata verdi — kırmızı adıma bakın)")
+        self.statusBar().showMessage(f"Reçete çalıştı · {len(self.recipe)} adım" if ok else "Reçetede hata")
+
     def _apply_global_key(self):
         if self.use_global_key.isChecked() and self.params.has_key():
             self.params.set_key(self.global_key.text())
-        self._auto_run()
+        self._after_param_edit()
 
     def _maybe_live(self):
         # Girdi metni değişimi: yalnız Canlı modda yeniden çalış

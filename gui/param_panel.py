@@ -107,6 +107,25 @@ class ParamPanel(QWidget):
             w.setText(text)
             w.blockSignals(False)
 
+    def set_values(self, values: dict):
+        """Kayıtlı değerleri widget'lara yükler (sinyal yaymadan)."""
+        for name, (prm, w) in self._widgets.items():
+            if name not in values:
+                continue
+            v = values[name]
+            w.blockSignals(True)
+            if isinstance(w, QCheckBox):
+                w.setChecked(bool(v))
+            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+                w.setValue(v if v is not None else 0)
+            elif isinstance(w, QComboBox):
+                w.setCurrentText(str(v))
+            elif isinstance(w, QPlainTextEdit):
+                w.setPlainText(str(v))
+            else:
+                w.setText(str(v))
+            w.blockSignals(False)
+
     def values(self) -> dict:
         out = {}
         for name, (prm, w) in self._widgets.items():
