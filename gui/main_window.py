@@ -29,7 +29,7 @@ GSMG_TOOLS = [
     "OpenSSL AES (enc -pass)", "AES",
     "Beaufort", "Vigenère", "Bifid", "Hill", "Playfair", "ADFGVX",
     "Straddling checkerboard",
-    "Spiral kodlama", "Taban / hex çevirici",
+    "Spiral kodlama", "Taban / hex çevirici", "Süzme / ayrıştırma (her N'inci)",
     "★ Harf→rakam→büyük tamsayı→bayt (tek adım)", "Harf ↔ rakam eşlemesi",
     "İki sembollü ikili (a/b → metin)", "Büyük tamsayı ↔ bayt",
     "SHA-256", "MD5", "Hash (tüm algoritmalar)", "HMAC",

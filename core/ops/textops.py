@@ -241,8 +241,33 @@ class NormalizeUnicodeOp(Operation):
         return out
 
 
+class DeinterleaveOp(Operation):
+    name = "Süzme / ayrıştırma (her N'inci)"
+    category = "Metin düzenleme"
+    description = ("İç içe geçmiş dizileri ayırır. 'Tek akış': offset'ten başlayıp "
+                   "N'er atlayarak karakter alır (ör. N=2, offset=0 → çift konumlar). "
+                   "'Tüm akışları ayır': N akışı ayrı satırlarda verir.")
+
+    def params(self):
+        return [Param("stride", "Adım (N)", "int", default=2, minimum=1, maximum=100),
+                Param("mode", "Mod", "choice", default="Tek akış",
+                      choices=["Tek akış (offset'ten N'er)", "Tüm akışları ayır"]),
+                Param("offset", "Offset (tek akış)", "int", default=0, minimum=0, maximum=99),
+                Param("sep", "Akış ayracı (tüm akışlar)", "text", default="\\n"),
+                Param("ignore_ws", "Boşlukları yok say", "bool", default=False)]
+
+    def run(self, data, p):
+        s = re.sub(r"\s", "", data) if p["ignore_ws"] else data
+        n = max(1, int(p["stride"]))
+        if p["mode"].startswith("Tek"):
+            o = int(p["offset"]) % n
+            return s[o::n]
+        sep = (p["sep"] or "\\n").replace("\\n", "\n").replace("\\t", "\t")
+        return sep.join(s[i::n] for i in range(n))
+
+
 OPERATIONS = [
     RemoveWhitespaceOp(), TrimOp(), CollapseSpacesOp(), ChangeCaseOp(),
     FindReplaceOp(), RemoveCharsOp(), KeepOnlyOp(), LineOpsOp(),
-    FilterLinesOp(), ChunkOp(), NormalizeUnicodeOp(),
+    FilterLinesOp(), ChunkOp(), NormalizeUnicodeOp(), DeinterleaveOp(),
 ]
