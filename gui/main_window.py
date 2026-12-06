@@ -47,8 +47,10 @@ class MainWindow(QMainWindow):
         self.registry = build_registry()
         self.current_op = None
         self.current_step = None   # düzenlenen reçete adımı (dict) ya da None
-        self.recipe = []           # [{op, values, input, result}]
+        self.recipe = []           # kök düğümler: [{op, values, input, result, children, parent}]
         self.recipe_src = ""       # reçetenin başlangıç girdisi (girdi kutusundan ayrı)
+        self._item_for = {}        # id(node) -> QTreeWidgetItem
+        self._node_by_id = {}      # id(node) -> node dict (UserRole'de id saklanır)
         self._manual_check = False
         self._update_label = None
         self._build_ui()
@@ -81,27 +83,25 @@ class MainWindow(QMainWindow):
         self.count_lbl.setStyleSheet("color:#888;")
         lv.addWidget(self.count_lbl)
 
-        recipe_box = QGroupBox("🧪 Reçete (işlem ağacı) — ağaçta + ile ekle")
+        recipe_box = QGroupBox("🧪 Reçete / işlem ağacı — + seçili düğüme çocuk ekler")
         rlv = QVBoxLayout(recipe_box)
         rlv.setContentsMargins(6, 4, 6, 6)
-        self.recipe_list = QListWidget()
-        self.recipe_list.setToolTip("Bir adıma tıkla → parametreleri ortada açılır")
-        self.recipe_list.currentRowChanged.connect(self._load_step)
-        rlv.addWidget(self.recipe_list)
+        self.recipe_tree = QTreeWidget()
+        self.recipe_tree.setHeaderHidden(True)
+        self.recipe_tree.setToolTip("Bir düğüme tıkla → girdi/param/çıktı ortada.\n"
+                                    "Dallandırmak için: bir düğümü seç, ağaçtan + ile çocuk ekle "
+                                    "(aynı düğüme 2. çocuk = dal).")
+        self.recipe_tree.currentItemChanged.connect(self._load_node)
+        rlv.addWidget(self.recipe_tree)
         rrow = QHBoxLayout()
-        self.step_up = QPushButton("↑"); self.step_down = QPushButton("↓"); self.step_del = QPushButton("✕")
-        for b in (self.step_up, self.step_down, self.step_del):
-            b.setMaximumWidth(34)
-        self.step_up.clicked.connect(self._step_up)
-        self.step_down.clicked.connect(self._step_down)
+        self.step_del = QPushButton("✕ Düğümü sil")
         self.step_del.clicked.connect(self._step_remove)
         self.recipe_clear = QPushButton("Temizle")
         self.recipe_clear.clicked.connect(self._recipe_clear)
-        rrow.addWidget(self.step_up); rrow.addWidget(self.step_down); rrow.addWidget(self.step_del)
-        rrow.addStretch(); rrow.addWidget(self.recipe_clear)
+        rrow.addWidget(self.step_del); rrow.addStretch(); rrow.addWidget(self.recipe_clear)
         rlv.addLayout(rrow)
         rrow2 = QHBoxLayout()
-        self.recipe_run = QPushButton("▶ Reçeteyi çalıştır")
+        self.recipe_run = QPushButton("▶ Çalıştır")
         self.recipe_run.clicked.connect(self._run_recipe)
         self.recipe_live = QCheckBox("Canlı")
         rrow2.addWidget(self.recipe_run); rrow2.addWidget(self.recipe_live); rrow2.addStretch()
@@ -494,11 +494,11 @@ class MainWindow(QMainWindow):
         name = cur.data(0, Qt.UserRole)
         if not name:
             return
-        # Araç seçimi reçete-adım düzenleme modundan çıkar
+        # Araç seçimi reçete-düğüm düzenleme modundan çıkar
         self.current_step = None
-        self.recipe_list.blockSignals(True)
-        self.recipe_list.setCurrentRow(-1)
-        self.recipe_list.blockSignals(False)
+        self.recipe_tree.blockSignals(True)
+        self.recipe_tree.setCurrentItem(None)
+        self.recipe_tree.blockSignals(False)
         # girdi kutusunu tek-araç moduna döndür (reçete kaynağı, düzenlenebilir)
         self.input.blockSignals(True)
         self.input.setReadOnly(False)
@@ -517,7 +517,7 @@ class MainWindow(QMainWindow):
     def _make_plus(self, name):
         b = QPushButton("+")
         b.setFixedSize(20, 18)
-        b.setToolTip("Reçeteye ekle")
+        b.setToolTip("Reçeteye ekle (seçili düğüme çocuk; yoksa kök)")
         b.clicked.connect(lambda: self._add_to_recipe(name))
         return b
 
@@ -534,114 +534,129 @@ class MainWindow(QMainWindow):
                 d[prm.name] = prm.default if prm.default is not None else ""
         return d
 
+    def _new_node(self, op, parent):
+        return {"op": op, "values": self._default_values(op), "input": "",
+                "result": None, "children": [], "parent": parent}
+
     def _add_to_recipe(self, name):
         op = self.registry.get(name)
-        self.recipe.append({"op": op, "values": self._default_values(op), "result": None})
-        self._refresh_recipe()
-        self.recipe_list.setCurrentRow(len(self.recipe) - 1)   # yeni adımı seç → params ortada
+        parent = self.current_step if isinstance(self.current_step, dict) else None
+        node = self._new_node(op, parent)
+        if parent is None:
+            self.recipe.append(node)
+        else:
+            parent["children"].append(node)
+        self._rebuild_recipe_tree(select=node)
         if self.recipe_live.isChecked():
             self._run_recipe()
-        self.statusBar().showMessage(f"Reçeteye eklendi: {name}")
+        self.statusBar().showMessage(
+            f"Eklendi: {name}" + ("" if parent is None else " (çocuk → dal)"))
 
-    def _refresh_recipe(self):
-        cur = self.recipe_list.currentRow()
-        self.recipe_list.blockSignals(True)
-        self.recipe_list.clear()
-        for i, st in enumerate(self.recipe, 1):
-            res = st.get("result")
-            prev = ""
-            if res:
-                r = res.replace("\n", "⏎")
-                prev = "  → " + (r[:34] + "…" if len(r) > 34 else r)
-            self.recipe_list.addItem(f"{i}. {st['op'].name}{prev}")
-        if 0 <= cur < self.recipe_list.count():
-            self.recipe_list.setCurrentRow(cur)
-        self.recipe_list.blockSignals(False)
+    def _node_label(self, node):
+        res = node.get("result")
+        prev = ""
+        if res:
+            r = res.replace("\n", "⏎")
+            prev = "  → " + (r[:30] + "…" if len(r) > 30 else r)
+        return f"{node['op'].name}{prev}"
 
-    def _load_step(self, row):
-        if row < 0 or row >= len(self.recipe):
+    def _rebuild_recipe_tree(self, select=None):
+        self.recipe_tree.blockSignals(True)
+        self.recipe_tree.clear()
+        self._item_for = {}
+        self._node_by_id = {}
+
+        def add(node, parent_item):
+            it = QTreeWidgetItem([self._node_label(node)])
+            # DİKKAT: node dict'i parent<->children döngüsel referanslı; doğrudan
+            # saklamak PySide6'da sonsuz QVariant dönüşümüne (stack overflow) yol açar.
+            # Bu yüzden yalnız id(node) saklanır, çözüm _node_by_id ile yapılır.
+            it.setData(0, Qt.UserRole, id(node))
+            self._node_by_id[id(node)] = node
+            if parent_item is None:
+                self.recipe_tree.addTopLevelItem(it)
+            else:
+                parent_item.addChild(it)
+            it.setExpanded(True)
+            self._item_for[id(node)] = it
+            for ch in node["children"]:
+                add(ch, it)
+
+        for root in self.recipe:
+            add(root, None)
+        self.recipe_tree.blockSignals(False)
+        if select is not None and id(select) in self._item_for:
+            self.recipe_tree.setCurrentItem(self._item_for[id(select)])
+
+    def _update_tree_labels(self):
+        for node_id, it in getattr(self, "_item_for", {}).items():
+            node = self._node_by_id.get(it.data(0, Qt.UserRole))
+            if isinstance(node, dict):
+                it.setText(0, self._node_label(node))
+
+    def _load_node(self, item, _prev=None):
+        if item is None:
+            return
+        node = self._node_by_id.get(item.data(0, Qt.UserRole))
+        if not isinstance(node, dict):
             return
         self.tree.blockSignals(True)
         self.tree.setCurrentItem(None)
         self.tree.blockSignals(False)
-        st = self.recipe[row]
-        self.current_step = st
-        self.current_op = st["op"]
-        self.op_title.setText(f"Reçete adımı {row + 1}: {st['op'].name}")
-        self.op_desc.setText(st["op"].description or "")
-        self.params.build(st["op"])
-        self.params.set_values(st["values"])
-        self._sync_step_view()   # girdi (önceki çıktı) + çıktı ortada
+        self.current_step = node
+        self.current_op = node["op"]
+        self.op_title.setText(f"Düğüm: {node['op'].name}")
+        self.op_desc.setText(node["op"].description or "")
+        self.params.build(node["op"])
+        self.params.set_values(node["values"])
+        self._sync_node_view()
 
-    def _sync_step_view(self):
-        """Seçili reçete adımının girdi (bir önceki çıktı) ve çıktısını ortada gösterir."""
-        if self.current_step is None:
+    def _sync_node_view(self):
+        node = self.current_step
+        if not isinstance(node, dict):
             return
-        try:
-            row = self.recipe.index(self.current_step)
-        except ValueError:
-            return
-        src = self.recipe_src if row == 0 else (self.recipe[row - 1].get("result") or "")
+        parent = node["parent"]
+        src = self.recipe_src if parent is None else (parent.get("result") or "")
         self.input.blockSignals(True)
-        self.input.setReadOnly(row > 0)   # ilk adım hariç girdi otomatik (önceki çıktı)
-        self.input.setPlainText(src)
+        self.input.setReadOnly(parent is not None)
+        if self.input.toPlainText() != src:
+            self.input.setPlainText(src)
         self.input.blockSignals(False)
-        self.output.setPlainText(self.current_step.get("result") or "")
+        self.output.setPlainText(node.get("result") or "")
 
     def _on_input_changed(self):
         if self.current_step is None:
-            # tek-araç modu: girdi aynı zamanda reçete kaynağı
             self.recipe_src = self.input.toPlainText()
             self._maybe_live()
             self._maybe_recipe_live()
-        elif self.recipe and self.recipe[0] is self.current_step:
-            # ilk adım düzenleniyor → kaynak güncellenir
+        elif isinstance(self.current_step, dict) and self.current_step["parent"] is None:
             self.recipe_src = self.input.toPlainText()
             if self.recipe_live.isChecked():
                 self._run_recipe()
-        # sonraki adımlar: girdi salt-okunur (önceki çıktı), yok say
 
     def _after_param_edit(self):
-        # Parametre değişimi: reçete adımı düzenleniyorsa adıma kaydet, değilse tek-araç
-        if self.current_step is not None:
+        if isinstance(self.current_step, dict):
             self.current_step["values"] = self.params.values()
-            self._refresh_recipe()
             if self.recipe_live.isChecked():
                 self._run_recipe()
         else:
             self._auto_run()
 
-    def _step_up(self):
-        i = self.recipe_list.currentRow()
-        if i > 0:
-            self.recipe[i - 1], self.recipe[i] = self.recipe[i], self.recipe[i - 1]
-            self._refresh_recipe()
-            self.recipe_list.setCurrentRow(i - 1)
-            if self.recipe_live.isChecked():
-                self._run_recipe()
-
-    def _step_down(self):
-        i = self.recipe_list.currentRow()
-        if 0 <= i < len(self.recipe) - 1:
-            self.recipe[i + 1], self.recipe[i] = self.recipe[i], self.recipe[i + 1]
-            self._refresh_recipe()
-            self.recipe_list.setCurrentRow(i + 1)
-            if self.recipe_live.isChecked():
-                self._run_recipe()
-
     def _step_remove(self):
-        i = self.recipe_list.currentRow()
-        if 0 <= i < len(self.recipe):
-            del self.recipe[i]
-            self.current_step = None
-            self._refresh_recipe()
-            if self.recipe_live.isChecked():
-                self._run_recipe()
+        node = self.current_step
+        if not isinstance(node, dict):
+            return
+        parent = node["parent"]
+        (parent["children"] if parent else self.recipe).remove(node)
+        self.current_step = None
+        self._rebuild_recipe_tree()
+        if self.recipe_live.isChecked():
+            self._run_recipe()
 
     def _recipe_clear(self):
         self.recipe = []
         self.current_step = None
-        self._refresh_recipe()
+        self._rebuild_recipe_tree()
         self.statusBar().showMessage("Reçete temizlendi")
 
     def _maybe_recipe_live(self):
@@ -650,27 +665,37 @@ class MainWindow(QMainWindow):
 
     def _run_recipe(self):
         if not self.recipe:
-            self.statusBar().showMessage("Reçete boş — ağaçta + ile adım ekleyin")
+            self.statusBar().showMessage("Reçete boş — ağaçta + ile düğüm ekleyin")
             return
-        text = self.recipe_src
-        ok = True
-        for st in self.recipe:
-            st["input"] = text          # bu adımın girdisi = önceki adımın çıktısı
+
+        def run_node(node, src):
+            node["input"] = src
             try:
-                text = st["op"].run(text, st["values"])
-                st["result"] = text
+                node["result"] = node["op"].run(src, node["values"])
+                err = False
             except Exception as e:
-                st["result"] = f"[HATA] {type(e).__name__}: {e}"
-                ok = False
-                break
-        self._refresh_recipe()
-        if self.current_step is not None:
-            self._sync_step_view()      # seçili adımın girdi/çıktısı ortada
+                node["result"] = f"[HATA] {type(e).__name__}: {e}"
+                err = True
+            for ch in node["children"]:
+                if err:
+                    ch["result"] = None
+                else:
+                    run_node(ch, node["result"])
+
+        for root in self.recipe:
+            run_node(root, self.recipe_src)
+        self._update_tree_labels()
+        if isinstance(self.current_step, dict):
+            self._sync_node_view()
         else:
-            self.output.setPlainText(text if ok else "(reçete bir adımda hata verdi — kırmızı adıma bakın)")
-        self.statusBar().showMessage(f"Reçete çalıştı · {len(self.recipe)} adım" if ok else "Reçetede hata")
+            n = self.recipe[0]
+            while n["children"]:
+                n = n["children"][0]
+            self.output.setPlainText(n.get("result") or "")
+        self.statusBar().showMessage("Reçete çalıştı")
 
     def _apply_global_key(self):
+        # Genel anahtar onay kutusu değiştiğinde: anahtar isteyen araca anahtarı bas
         if self.use_global_key.isChecked() and self.params.has_key():
             self.params.set_key(self.global_key.text())
         self._after_param_edit()
