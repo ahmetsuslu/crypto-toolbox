@@ -19,6 +19,7 @@ from core.ops import build_registry
 from core.version import APP_VERSION
 from .param_panel import ParamPanel
 from .pinboard import PinboardPanel
+from .spiral_view import SpiralView
 from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
@@ -242,6 +243,11 @@ class MainWindow(QMainWindow):
                                   "panodaki her nesneyi anahtar olarak kullanarak geçirir; "
                                   "sonucu ayrı pencerede gösterir.")
         self.brute_btn.clicked.connect(self._run_brute)
+        self.spiral_btn = QPushButton("🌀 Spiral görünüm")
+        self.spiral_btn.setToolTip("Spiral kodlamayı ızgara olarak göster: satır-satır yerleşim + "
+                                   "spiral okuma yolu (renk sırası) + iki okunuş")
+        self.spiral_btn.clicked.connect(self._open_spiral_view)
+        self.spiral_btn.setVisible(False)
         self.swap_btn = QPushButton("⇅ Çıktıyı girdiye taşı")
         self.swap_btn.clicked.connect(self._swap)
         self.pin_out_btn = QPushButton("📌 Çıktıyı panoya")
@@ -255,6 +261,7 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.live_chk)
         btn_row.addWidget(self.brute_btn)
         btn_row.addStretch()
+        btn_row.addWidget(self.spiral_btn)
         btn_row.addWidget(self.swap_btn)
         btn_row.addWidget(self.pin_out_btn)
         btn_row.addWidget(self.copy_btn)
@@ -647,6 +654,7 @@ class MainWindow(QMainWindow):
         self.params.build(self.current_op)
         if self.use_global_key.isChecked():
             self.params.set_key(self.global_key.text())
+        self._update_spiral_btn()
         self._auto_run()
 
     # --------------------------------------------------------------- reçete
@@ -759,6 +767,7 @@ class MainWindow(QMainWindow):
         self.op_desc.setText(node["op"].description or "")
         self.params.build(node["op"])
         self.params.set_values(node["values"])
+        self._update_spiral_btn()
         # Ağacı baştan çalıştır: ebeveyn sonuçları taze olsun, çocuk girdisi dolsun.
         self._run_recipe()
 
@@ -958,6 +967,20 @@ class MainWindow(QMainWindow):
         if hint:
             out += f"\n\n💡 İpucu: {hint}"
         return out
+
+    def _update_spiral_btn(self):
+        is_spiral = bool(self.current_op and self.current_op.name == "Spiral kodlama")
+        self.spiral_btn.setVisible(is_spiral)
+
+    def _open_spiral_view(self):
+        if not (self.current_op and self.current_op.name == "Spiral kodlama"):
+            return
+        text = self.input.toPlainText()
+        if not text:
+            self.statusBar().showMessage("Spiral görünüm için önce girdi yazın")
+            return
+        self._spiral_dlg = SpiralView(text, self.params.values(), self)
+        self._spiral_dlg.show()
 
     def _swap(self):
         self.input.setPlainText(self.output.toPlainText())
