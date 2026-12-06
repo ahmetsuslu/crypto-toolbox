@@ -20,6 +20,7 @@ from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
 from .flow import FlowDialog
+from .recipe import RecipeDialog
 
 
 # ★ GSMG — puzzle'a özel araçlar (ağaçta kısayol grubu; asıl kategorileri değişmez)
@@ -149,6 +150,9 @@ class MainWindow(QMainWindow):
                                   "panodaki her nesneyi anahtar olarak kullanarak geçirir; "
                                   "sonucu ayrı pencerede gösterir.")
         self.brute_btn.clicked.connect(self._run_brute)
+        self.recipe_btn = QPushButton("🧪 Reçete")
+        self.recipe_btn.setToolTip("İşlem ağacı: araçları sırayla zincirle (girdi→adım→adım→çıktı)")
+        self.recipe_btn.clicked.connect(self._open_recipe)
         self.swap_btn = QPushButton("⇅ Çıktıyı girdiye taşı")
         self.swap_btn.clicked.connect(self._swap)
         self.pin_out_btn = QPushButton("📌 Çıktıyı panoya")
@@ -161,6 +165,7 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.run_btn)
         btn_row.addWidget(self.live_chk)
         btn_row.addWidget(self.brute_btn)
+        btn_row.addWidget(self.recipe_btn)
         btn_row.addStretch()
         btn_row.addWidget(self.swap_btn)
         btn_row.addWidget(self.pin_out_btn)
@@ -360,6 +365,12 @@ class MainWindow(QMainWindow):
         self.use_global_key.setChecked(True)
         self.global_key.setText(text)   # _apply_global_key tetiklenir
         self.statusBar().showMessage("Genel anahtar panodan ayarlandı")
+
+    def _open_recipe(self):
+        self._recipe_dlg = RecipeDialog(self.registry, self.input.toPlainText(), self)
+        self._recipe_dlg.send_to_pin.connect(self.pinboard.add_item)
+        self._recipe_dlg.show()
+        self._recipe_dlg.raise_()
 
     def _run_brute(self):
         text = self.input.toPlainText().strip()
