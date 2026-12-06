@@ -19,6 +19,7 @@ from .pinboard import PinboardPanel
 from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
+from .flow import FlowDialog
 
 
 class MainWindow(QMainWindow):
@@ -153,6 +154,7 @@ class MainWindow(QMainWindow):
         out_box = QGroupBox("Çıktı")
         outl = QVBoxLayout(out_box)
         self.output = RichOutput()
+        self.output.flow_requested.connect(self._open_flow)
         outl.addWidget(self.output)
 
         cv.addLayout(gk_row)
@@ -330,6 +332,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Parametreler varsayılana döndürüldü")
         self._auto_run()
 
+    def _open_flow(self, steps, input_text):
+        self._flow_dlg = FlowDialog(steps, input_text, self)
+        self._flow_dlg.show()
+
     def _set_global_key_from_pin(self, text):
         self.use_global_key.setChecked(True)
         self.global_key.setText(text)   # _apply_global_key tetiklenir
@@ -349,9 +355,9 @@ class MainWindow(QMainWindow):
                 seen.add(k)
                 ukeys.append(k)
         op = self.registry.get("★ Otomatik analiz (Magic)")
-        self._brute_dlg = BruteForceDialog(op, text, ukeys, 5, self)
+        self._brute_dlg = BruteForceDialog(op, text, ukeys, 20, self)
         self._brute_dlg.show()
-        self.statusBar().showMessage(f"Tam brute-force başladı · {len(ukeys)} anahtar · derinlik 5")
+        self.statusBar().showMessage(f"Tam brute-force başladı · {len(ukeys)} anahtar · derinlik 20")
 
     def _pin_from(self, widget):
         """Seçili (yoksa tüm) metni panoya ekler."""

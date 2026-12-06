@@ -1,44 +1,42 @@
-"""Çıktı alanı: düz metin + Otomatik analiz için tooltip'li zengin görünüm.
+"""Çıktı alanı: düz metin + Otomatik analiz için tooltip'li, tıklanabilir görünüm.
 
-Normal araçlarda düz metin gösterir. Otomatik analiz (Magic) sonucu için her
-adayı adım adım (ara sonuçlarıyla, KISALTMADAN) çizer; her sonucun üstüne
-gelince o adımın algoritması, parametresi ve tam sonucu bir tooltip ile çıkar.
-
-Tooltip'ler aralık tabanlıdır ve her yeniden-render'da sıfırlanır; böylece çıktı
-değiştiğinde tooltip de güncellenir.
+- Normal araçlarda düz metin.
+- Otomatik analiz (Magic): her aday adım adım (KISALTMADAN) çizilir.
+  Bir sonucun üstüne gelince TOOLTIP sadece algoritma adını gösterir.
+  Bir sonuca TIKLANINCA o adayın tüm akışı ayrı pencerede açılır (flow_requested).
+Tooltip/tıklama aralıkları her render'da sıfırlanır → çıktı değişince güncellenir.
 """
 from __future__ import annotations
 
 from PySide6.QtWidgets import QTextEdit, QToolTip
 from PySide6.QtGui import QTextCharFormat, QFont, QColor
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, Signal, Qt
 
 
 class RichOutput(QTextEdit):
+    flow_requested = Signal(list, str)   # steps, input_text
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setMouseTracking(True)
+        self.viewport().setCursor(Qt.PointingHandCursor)
         mono = QFont("Consolas")
         mono.setStyleHint(QFont.Monospace)
         self.setFont(mono)
-        self._tips = []  # (başlangıç, bitiş, ipucu)
+        self._tips = []    # (başlangıç, bitiş, ipucu)
+        self._clicks = []  # (başlangıç, bitiş, steps)
+        self._flow_input = ""
 
-    # Düz metin gösterilince eski tooltip aralıklarını temizle
     def setPlainText(self, text):
         self._tips = []
+        self._clicks = []
         super().setPlainText(text)
 
-    # İmlecin altındaki aralığın ipucunu göster
     def event(self, e):
         if e.type() == QEvent.ToolTip:
-            pos = self.viewport().mapFromGlobal(e.globalPos())
-            idx = self.cursorForPosition(pos).position()
-            tip = None
-            for a, b, t in self._tips:
-                if a <= idx < b:
-                    tip = t
-                    break
+            idx = self.cursorForPosition(self.viewport().mapFromGlobal(e.globalPos())).position()
+            tip = next((t for a, b, t in self._tips if a <= idx < b), None)
             if tip:
                 QToolTip.showText(e.globalPos(), tip, self)
             else:
@@ -46,140 +44,120 @@ class RichOutput(QTextEdit):
             return True
         return super().event(e)
 
-    # ------------------------------------------------------------- Magic görünümü
-    def set_magic(self, st: dict):
+    def mousePressEvent(self, e):
+        idx = self.cursorForPosition(e.pos()).position()
+        steps = next((s for a, b, s in self._clicks if a <= idx < b), None)
+        if steps:
+            self.flow_requested.emit(steps, self._flow_input)
+        super().mousePressEvent(e)
+
+    # ------------------------------------------------------------- yardımcılar
+    def _begin(self):
         self._tips = []
+        self._clicks = []
         self.clear()
-        cur = self.textCursor()
-        plain = QTextCharFormat()
+        self._cur = self.textCursor()
 
-        def w(text, fmt=None, tip=None):
-            start = cur.position()
-            cur.insertText(text, fmt or plain)
-            if tip:
-                self._tips.append((start, cur.position(), tip))
+    def _w(self, text, fmt=None, tip=None, steps=None):
+        start = self._cur.position()
+        self._cur.insertText(text, fmt or QTextCharFormat())
+        end = self._cur.position()
+        if tip:
+            self._tips.append((start, end, tip))
+        if steps is not None:
+            self._clicks.append((start, end, steps))
 
-        if st.get("empty"):
-            w("(girdi boş)")
-            return
-
-        head = QTextCharFormat()
-        head.setFontWeight(QFont.Bold)
-        hint = QTextCharFormat()
-        hint.setForeground(QColor("#888"))
+    def _render_candidate(self, score, steps, key=None):
+        scf = QTextCharFormat()
+        scf.setFontWeight(QFont.Bold)
+        scf.setForeground(QColor("#2d8" if score >= 0.7 else "#aa7"))
+        self._w(f"  [{score*100:5.1f}%] ", scf, steps=steps)
+        if key:
+            kf = QTextCharFormat()
+            kf.setForeground(QColor("#e0a040"))
+            self._w(f"[anahtar: {key}] ", kf, steps=steps)
         arrow = QTextCharFormat()
         arrow.setForeground(QColor("#888"))
+        for i, (algo, _params, res) in enumerate(steps):
+            if i > 0:
+                self._w("  →  ", arrow, steps=steps)
+            last = (i == len(steps) - 1)
+            tok = QTextCharFormat()
+            tok.setForeground(QColor("#2d8" if last else "#4ea1ff"))
+            tok.setFontUnderline(True)
+            self._w(res.replace("\n", "⏎"), tok, tip=f"Algoritma: {algo}  (tıkla → tüm akış)", steps=steps)
+        self._w("\n", steps=steps)
 
-        w("GİRDİ PROFİLİ\n", head)
+    def _finish(self):
+        self._cur.movePosition(self._cur.MoveOperation.Start)
+        self.setTextCursor(self._cur)
+
+    # ------------------------------------------------------------- Magic görünümü
+    def set_magic(self, st: dict):
+        self._begin()
+        self._flow_input = st.get("input", "")
+        if st.get("empty"):
+            self._w("(girdi boş)")
+            self._finish()
+            return
+
+        head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
+        hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
+
+        self._w("GİRDİ PROFİLİ\n", head)
         for ln in st["profile"]:
-            w("  " + ln + "\n")
+            self._w("  " + ln + "\n")
         if st["note"]:
-            nf = QTextCharFormat()
-            nf.setForeground(QColor("#3a9"))
-            w("  Not: " + st["note"] + "\n", nf)
+            nf = QTextCharFormat(); nf.setForeground(QColor("#3a9"))
+            self._w("  Not: " + st["note"] + "\n", nf)
 
-        w("\nOLASI ÇÖZÜMLER  ", head)
-        w("(bir sonucun üstüne gelin → algoritma + parametre)\n", hint)
+        self._w("\nOLASI ÇÖZÜMLER  ", head)
+        self._w(f"({len(st['ranked'])} aday · üstüne gel → algoritma · tıkla → tüm akış)\n", hint)
 
         if not st["ranked"]:
-            w("  (anlamlı bir kod çözme bulunamadı — aşağıdaki brute-force'a bakın)\n")
+            self._w("  (anlamlı bir kod çözme bulunamadı)\n")
         else:
-            for score, steps in st["ranked"][:st["top"]]:
-                scf = QTextCharFormat()
-                scf.setFontWeight(QFont.Bold)
-                scf.setForeground(QColor("#2d8" if score >= 0.7 else "#aa7"))
-                w(f"  [{score*100:5.1f}%] ", scf)
-                for i, (algo, params, res) in enumerate(steps):
-                    if i > 0:
-                        w("  →  ", arrow)
-                    last = (i == len(steps) - 1)
-                    tok = QTextCharFormat()
-                    tok.setForeground(QColor("#2d8" if last else "#4ea1ff"))
-                    tok.setFontUnderline(True)
-                    tip = f"Adım {i+1}: {algo}\nParametre: {params or '—'}\n\nSonuç:\n{res}"
-                    w(res.replace("\n", "⏎"), tok, tip)   # TAM sonuç, kısaltma yok
-                w("\n")
+            items = st["ranked"] if st["top"] is None else st["ranked"][:st["top"]]
+            for score, steps in items:
+                self._render_candidate(score, steps)
 
         if st["brute"]:
-            w("\nBRUTE-FORCE DENEMELERİ  ", head)
-            w("(algoritma adının üstüne gelin → parametre)\n", hint)
+            self._w("\nBRUTE-FORCE DENEMELERİ\n", head)
             for algo, params, txt in st["brute"]:
-                w("  • ")
-                lab = QTextCharFormat()
-                lab.setForeground(QColor("#c08cff"))
-                lab.setFontUnderline(True)
-                w(f"{algo}", lab, f"{algo}\nParametre: {params or '—'}")
-                w(f": {txt.replace(chr(10), '⏎')}\n")   # TAM sonuç
-
-        cur.movePosition(cur.MoveOperation.Start)
-        self.setTextCursor(cur)
+                self._w("  • ")
+                lab = QTextCharFormat(); lab.setForeground(QColor("#c08cff")); lab.setFontUnderline(True)
+                self._w(f"{algo}", lab, tip=f"Algoritma: {algo}\nParametre: {params or '—'}")
+                self._w(f": {txt.replace(chr(10), '⏎')}\n")
+        self._finish()
 
     # -------------------------------------------------- Tam brute-force görünümü
     def set_brute_results(self, res: dict):
-        self._tips = []
-        self.clear()
-        cur = self.textCursor()
-        plain = QTextCharFormat()
+        self._begin()
+        self._flow_input = res.get("input", "")
+        head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
+        hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
 
-        def w(text, fmt=None, tip=None):
-            start = cur.position()
-            cur.insertText(text, fmt or plain)
-            if tip:
-                self._tips.append((start, cur.position(), tip))
-
-        head = QTextCharFormat()
-        head.setFontWeight(QFont.Bold)
-        hint = QTextCharFormat()
-        hint.setForeground(QColor("#888"))
-        arrow = QTextCharFormat()
-        arrow.setForeground(QColor("#888"))
-        keyf = QTextCharFormat()
-        keyf.setForeground(QColor("#e0a040"))
-
-        w("TAM BRUTE-FORCE SONUÇLARI\n", head)
-        w(f"  Denenen anahtar sayısı: {len(res['keys'])}  ·  zincir derinliği: {res.get('depth', 5)}\n", hint)
+        self._w("TAM BRUTE-FORCE SONUÇLARI\n", head)
+        self._w(f"  Denenen anahtar sayısı: {len(res['keys'])}  ·  zincir derinliği: {res.get('depth', '-')}\n", hint)
         for ln in res.get("profile", []):
-            w("  " + ln + "\n")
+            self._w("  " + ln + "\n")
 
-        w("\nOLASI ÇÖZÜMLER (tüm anahtarlar · skora göre)\n", head)
+        self._w(f"\nOLASI ÇÖZÜMLER (tüm anahtarlar · {len(res['ranked'])} aday · tıkla → tüm akış)\n", head)
         if not res["ranked"]:
-            w("  (anlamlı sonuç yok)\n")
+            self._w("  (anlamlı sonuç yok)\n")
         for score, steps, key in res["ranked"]:
-            scf = QTextCharFormat()
-            scf.setFontWeight(QFont.Bold)
-            scf.setForeground(QColor("#2d8" if score >= 0.7 else "#aa7"))
-            w(f"  [{score*100:5.1f}%] ", scf)
-            if key:
-                w(f"[anahtar: {key}] ", keyf)
-            for i, (algo, params, resu) in enumerate(steps):
-                if i > 0:
-                    w("  →  ", arrow)
-                last = (i == len(steps) - 1)
-                tok = QTextCharFormat()
-                tok.setForeground(QColor("#2d8" if last else "#4ea1ff"))
-                tok.setFontUnderline(True)
-                tip = f"Adım {i+1}: {algo}\nParametre: {params or '—'}"
-                if key:
-                    tip += f"\nAnahtar: {key}"
-                tip += f"\n\nSonuç:\n{resu}"
-                w(resu.replace("\n", "⏎"), tok, tip)
-            w("\n")
+            self._render_candidate(score, steps, key=key)
 
         if res["brute"]:
-            w("\nANAHTARLI/PARAMETRİK DENEMELER (tüm anahtarlar · ham)\n", head)
+            self._w("\nANAHTARLI/PARAMETRİK DENEMELER (tüm anahtarlar · ham)\n", head)
+            kf = QTextCharFormat(); kf.setForeground(QColor("#e0a040"))
             for algo, params, txt, key in res["brute"]:
-                w("  • ")
-                lab = QTextCharFormat()
-                lab.setForeground(QColor("#c08cff"))
-                lab.setFontUnderline(True)
-                tip = f"{algo}\nParametre: {params or '—'}"
+                self._w("  • ")
+                lab = QTextCharFormat(); lab.setForeground(QColor("#c08cff")); lab.setFontUnderline(True)
+                tip = f"Algoritma: {algo}\nParametre: {params or '—'}" + (f"\nAnahtar: {key}" if key else "")
+                self._w(f"{algo}", lab, tip=tip)
+                self._w(f": {txt.replace(chr(10), '⏎')}")
                 if key:
-                    tip += f"\nAnahtar: {key}"
-                w(f"{algo}", lab, tip)
-                w(f": {txt.replace(chr(10), '⏎')}")
-                if key:
-                    w(f"   [anahtar: {key}]", keyf)
-                w("\n")
-
-        cur.movePosition(cur.MoveOperation.Start)
-        self.setTextCursor(cur)
+                    self._w(f"   [anahtar: {key}]", kf)
+                self._w("\n")
+        self._finish()

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .rich_output import RichOutput
+from .flow import FlowDialog
 
 
 class BruteWorker(QThread):
@@ -37,7 +38,8 @@ class BruteWorker(QThread):
             try:
                 st = self.op._analyze(self.text, {
                     "depth": self.depth, "intensive": True, "brute": True,
-                    "key": key, "top": 1_000_000})
+                    "key": key, "top": None,
+                    "max_nodes": 40000, "time_budget": 2.5})
             except Exception:
                 self.progress.emit(i, total)
                 continue
@@ -56,7 +58,7 @@ class BruteWorker(QThread):
         brute = [(algo, params, txt, key) for txt, (algo, params, key) in agg_brute.items()]
         self.done.emit({
             "profile": profile, "keys": self.keys, "depth": self.depth,
-            "ranked": ranked, "brute": brute,
+            "ranked": ranked, "brute": brute, "input": self.text,
         })
 
 
@@ -71,6 +73,7 @@ class BruteForceDialog(QDialog):
         self.bar = QProgressBar()
         self.bar.setRange(0, max(1, len(keys)))
         self.output = RichOutput()
+        self.output.flow_requested.connect(self._open_flow)
 
         btns = QHBoxLayout()
         self.copy_btn = QPushButton("Panoya kopyala")
@@ -90,6 +93,10 @@ class BruteForceDialog(QDialog):
         self.worker.progress.connect(self._on_progress)
         self.worker.done.connect(self._on_done)
         self.worker.start()
+
+    def _open_flow(self, steps, input_text):
+        self._flow = FlowDialog(steps, input_text, self)
+        self._flow.show()
 
     def _on_progress(self, d, t):
         self.status.setText(f"Anahtarlar deneniyor…  {d}/{t}")

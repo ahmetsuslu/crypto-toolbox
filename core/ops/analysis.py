@@ -6,6 +6,7 @@ import binascii
 import codecs
 import math
 import re
+import time
 import urllib.parse
 from collections import Counter
 
@@ -352,26 +353,16 @@ def _short(t, n=None):
 class AutoAnalyzeOp(Operation):
     name = "★ Otomatik analiz (Magic)"
     category = "Analiz"
-    description = ("Girdiyi inceler ve tüm çözücüleri 1–5 adımlı zincirler hâlinde "
-                   "dener; her aday adım adım (ara sonuçlarıyla) gösterilir, bir "
-                   "sonucun üstüne gelince hangi algoritma+parametreyle elde edildiği çıkar.")
+    description = ("Girdiyi tüm çözücülerden geçirir ve her dalı (ara sonuç iyi "
+                   "görünmese bile) sonraki adımda genişletir — tüm permütasyonlar, "
+                   "derinlik 1–20. Bir adaya tıklayınca tüm akış açılır.")
 
     def params(self):
-        return [Param("depth", "Zincir derinliği (1–5)", "int", default=2,
-                      minimum=1, maximum=5,
-                      help="Her katmanda tüm çözücüler yeniden denenir; aynı algoritma "
-                           "arka arkaya tekrar kullanılabilir (ör. base64→base64→base64)."),
-                Param("intensive", "Caesar/ROT/Atbash da dene", "bool", default=True),
-                Param("brute", "Tam brute-force (tüm algoritma + parametreler)", "bool", default=True,
-                      help="Affine/Rail/Scytale tüm parametrelerle; anahtar verilmişse Bifid "
-                           "(tüm periyotlar), Playfair, Columnar, ADFGVX, Four-square, "
-                           "Substitution, XOR, AES de denenir."),
-                Param("key", "Denenecek anahtar (opsiyonel)", "text", default="",
-                      placeholder="genel anahtar / parola",
-                      help="Girilirse anahtarlı tüm şifreler (Bifid, Playfair, Vigenère, XOR, "
-                           "AES…) bu anahtarla denenir; sonuçlar 'ANAHTARLI ALGORİTMALAR' "
-                           "bölümünde ham olarak da listelenir."),
-                Param("top", "Kaç aday gösterilsin", "int", default=12, minimum=1, maximum=80)]
+        return [Param("depth", "Zincir derinliği (1–20)", "int", default=3,
+                      minimum=1, maximum=20,
+                      help="Her katmanda TÜM çözücüler denenir ve her dal (iyi/kötü ayırt "
+                           "etmeksizin) bir sonraki katmanda genişletilir. İyi sonuç 20. "
+                           "adımda çıkabilir. Yüksek derinlik yavaş olabilir (zaman bütçeli).")]
 
     def run(self, data, p):
         return self._format(self._analyze(data, p))
@@ -383,7 +374,8 @@ class AutoAnalyzeOp(Operation):
     def _analyze(self, data, p):
         s = data.strip()
         if not s:
-            return {"empty": True, "profile": [], "note": "", "ranked": [], "brute": [], "top": 12}
+            return {"empty": True, "profile": [], "note": "", "ranked": [], "brute": [],
+                "top": None, "input": ""}
 
         profile = [f"Uzunluk: {len(data)} karakter ({len(s)} boşluksuz-kenar)"]
         charset = set(s)
@@ -436,49 +428,56 @@ class AutoAnalyzeOp(Operation):
             if prev is None or sc > prev[1]:
                 best[text] = (steps, sc)
 
-        decoders = DECODERS if p["intensive"] else [d for d in DECODERS if d[0] not in SHIFTS]
+        intensive = p.get("intensive", True)
+        do_brute = p.get("brute", False)
+        depth = max(1, min(20, int(p["depth"])))
+        max_nodes = int(p.get("max_nodes", 20000))
+        time_budget = float(p.get("time_budget", 3.0))
+        decoders = DECODERS if intensive else [d for d in DECODERS if d[0] not in SHIFTS]
 
-        # Çok katmanlı zincir araması (derinlik 1–5); aynı algoritma tekrar edebilir.
-        depth = max(1, min(5, int(p["depth"])))
+        # Permütasyon araması: her katmanda TÜM çözücüler, her dal (iyi/kötü ayırt
+        # etmeksizin) genişletilir. Yalnız geçersiz çözümler (biçim/charset uymayan)
+        # ve daha önce görülen metinler elenir; düğüm/zaman bütçesiyle sınırlanır.
+        t0 = time.monotonic()
+        nodes = 0
+        truncated = False
         seen = {s}
-        frontier = []  # (steps, text)
-        for name, fn in decoders:
-            t = _try_text(lambda fn=fn: fn(s))
-            if t is None or t in seen or _printable_ratio(t) < 0.6:
-                continue
-            seen.add(t)
-            steps = [(name, _dparams(name), t)]
-            frontier.append((steps, t))
-            record(steps, t, is_shift=(name in SHIFTS))
+        frontier = [([], s)]  # (steps, text)
+        for _level in range(depth):
+            nxt = []
+            for steps, text in frontier:
+                if not text:
+                    continue
+                for name, fn in decoders:
+                    if nodes >= max_nodes or (time.monotonic() - t0) > time_budget:
+                        truncated = True
+                        break
+                    nodes += 1
+                    t2 = _try_text(lambda fn=fn, text=text: fn(text))
+                    if t2 is None or t2 in seen:
+                        continue
+                    seen.add(t2)
+                    nsteps = steps + [(name, _dparams(name), t2)]
+                    record(nsteps, t2, is_shift=(name in SHIFTS))
+                    nxt.append((nsteps, t2))
+                if truncated:
+                    break
+            frontier = nxt
+            if not frontier or truncated:
+                break
         if "%" in s:
             t = _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace"))
             if t and t not in seen:
-                seen.add(t)
                 record([("URL decode", "—", t)], t)
+        if truncated:
+            profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm); derinlik tam taranamadı — "
+                           f"süreyi/derinliği artırabilirsiniz.")
 
-        for _level in range(2, depth + 1):
-            if not frontier:
-                break
-            expand = sorted(frontier, key=lambda x: _printable_ratio(x[1]), reverse=True)[:10]
-            nxt = []
-            for steps, text in expand:
-                if len(text) < 2:
-                    continue
-                for name2, fn in decoders:
-                    t2 = _try_text(lambda fn=fn, text=text: fn(text))
-                    if t2 is None or t2 in seen or _printable_ratio(t2) < 0.6:
-                        continue
-                    seen.add(t2)
-                    nsteps = steps + [(name2, _dparams(name2), t2)]
-                    record(nsteps, t2, is_shift=(name2 in SHIFTS))
-                    nxt.append((nsteps, t2))
-            frontier = nxt
-
-        # ---- tam brute-force: parametrik + anahtarlı ----
+        # ---- tam brute-force: parametrik + anahtarlı (yalnız ayrı pencereden) ----
         key = (p.get("key") or "").strip()
         keyshort = key if len(key) <= 16 else key[:16] + "…"
         raw = []  # (algo, parametre, metin)
-        if p["brute"]:
+        if do_brute:
             import math as _math
             from .classical import (AffineOp, RailFenceOp, ScytaleOp, VigenereOp,
                                      BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
@@ -579,8 +578,10 @@ class AutoAnalyzeOp(Operation):
             seen2.add(txt)
             brute.append((algo, params, txt))
 
+        top = p.get("top")
         return {"empty": False, "profile": profile, "note": note,
-                "ranked": ranked, "brute": brute, "top": int(p["top"])}
+                "ranked": ranked, "brute": brute, "input": s,
+                "top": None if top is None else int(top)}
 
     @staticmethod
     def _format(st):
@@ -593,7 +594,8 @@ class AutoAnalyzeOp(Operation):
         if not st["ranked"]:
             out.append("(anlamlı bir kod çözme bulunamadı — brute-force bölümüne bakın)")
         else:
-            for score, steps in st["ranked"][:st["top"]]:
+            items = st["ranked"] if st["top"] is None else st["ranked"][:st["top"]]
+            for score, steps in items:
                 final = steps[-1][2]
                 out.append(f"[{score*100:5.1f}%] {_short(final)}")
                 for i, (algo, params, res) in enumerate(steps, 1):
