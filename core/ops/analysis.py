@@ -321,7 +321,7 @@ def _dec_caesar(t):
     return dec
 
 
-# (ad, fonksiyon) — zincirlemede 1. ve 2. katmanda bu liste kullanılır
+# (ad, fonksiyon) — zincirlemenin her katmanında bu liste kullanılır
 DECODERS = [
     ("Base64", _dec_b64), ("Base64 (URL-safe)", _dec_b64url), ("Base32", _dec_b32),
     ("Base16 / Hex", _dec_hex), ("Base58", _dec_b58), ("ASCII85", _dec_a85),
@@ -332,13 +332,29 @@ DECODERS = [
     ("ROT13", _dec_rot13), ("Atbash", _dec_atbash), ("Caesar", _dec_caesar),
 ]
 
+# Zincir çözücülerinin (varsa) sabit parametreleri — tooltip'te gösterilir
+_DECODER_PARAMS = {
+    "Harf→rakam→bignum": "alfabe=oabcdefghi, big-endian",
+    "a/b ikili → metin": "a=0, b=1, 8 bit/grup",
+    "Caesar": "en iyi kaydırma (otomatik)",
+}
+
+
+def _dparams(name):
+    return _DECODER_PARAMS.get(name, "—")
+
+
+def _short(t, n=120):
+    t = t.replace("\n", "⏎")
+    return t if len(t) <= n else t[:n] + "…"
+
 
 class AutoAnalyzeOp(Operation):
     name = "★ Otomatik analiz (Magic)"
     category = "Analiz"
-    description = ("Girdiyi inceler (karakter kümesi, entropi, IC) ve tüm çözücüleri "
-                   "dener; 2 adım seçiliyse zincirleme kombinasyonları da (ör. "
-                   "Base64 → Hex → metin) deneyip en anlamlı sonuçları sıralar.")
+    description = ("Girdiyi inceler ve tüm çözücüleri 1–5 adımlı zincirler hâlinde "
+                   "dener; her aday adım adım (ara sonuçlarıyla) gösterilir, bir "
+                   "sonucun üstüne gelince hangi algoritma+parametreyle elde edildiği çıkar.")
 
     def params(self):
         return [Param("depth", "Zincir derinliği (1–5)", "int", default=2,
@@ -358,13 +374,18 @@ class AutoAnalyzeOp(Operation):
                 Param("top", "Kaç aday gösterilsin", "int", default=12, minimum=1, maximum=80)]
 
     def run(self, data, p):
+        return self._format(self._analyze(data, p))
+
+    def rich(self, data, p):
+        """GUI için yapısal sonuç: her aday adım-adım (algoritma, parametre, sonuç)."""
+        return self._analyze(data, p)
+
+    def _analyze(self, data, p):
         s = data.strip()
         if not s:
-            return "(girdi boş)"
-        out = ["=== GİRDİ PROFİLİ ==="]
-        out.append(f"Uzunluk: {len(data)} karakter ({len(s)} boşluksuz-kenar)")
+            return {"empty": True, "profile": [], "note": "", "ranked": [], "brute": [], "top": 12}
 
-        # karakter kümesi analizi
+        profile = [f"Uzunluk: {len(data)} karakter ({len(s)} boşluksuz-kenar)"]
         charset = set(s)
         klass = []
         if charset <= set("0123456789abcdefABCDEF \n\r\t:,-"):
@@ -381,74 +402,66 @@ class AutoAnalyzeOp(Operation):
             klass.append("Mors kodu olabilir")
         if re.fullmatch(r"[\d\s,]+", s):
             klass.append("Ondalık sayı dizisi olabilir")
-        out.append("Karakter kümesi ipuçları: " + (", ".join(klass) if klass else "belirgin değil"))
+        profile.append("Karakter kümesi ipuçları: " + (", ".join(klass) if klass else "belirgin değil"))
 
-        # entropi + IC
         c = Counter(data)
         h = -sum((v / len(data)) * math.log2(v / len(data)) for v in c.values())
-        out.append(f"Shannon entropisi: {h:.3f} bit/karakter (yüksek≈şifreli/sıkıştırılmış)")
+        profile.append(f"Shannon entropisi: {h:.3f} bit/karakter (yüksek≈şifreli/sıkıştırılmış)")
         alpha = only_alpha(data).upper()
         if len(alpha) >= 2:
             cc = Counter(alpha)
             ic = sum(v * (v - 1) for v in cc.values()) / (len(alpha) * (len(alpha) - 1))
             hint = "monoalfabetik/düz metin" if ic > 0.06 else "polialfabetik/rastgele"
-            out.append(f"Index of Coincidence: {ic:.4f} → {hint}")
+            profile.append(f"Index of Coincidence: {ic:.4f} → {hint}")
 
-        # ---- çözücü denemeleri: 1 ve 2 adımlı kombinasyonlar ----
         low = s.lower()
         sclean = re.sub(r"\s", "", s)
-        best_by_text = {}   # metin -> (etiket, skor) : tekrarları ele, en iyiyi tut
+        best = {}   # metin -> (steps, skor) ; steps = [(algo, parametre, sonuç), ...]
         SHIFTS = {"ROT13", "Atbash", "Caesar"}
-        base_en = _english_score(s)          # girdinin kendi okunabilirliği
+        base_en = _english_score(s)
 
         def score_of(t):
             return _printable_ratio(t) * 0.5 + _english_score(t) * 0.5
 
-        def record(label, text, min_pr=0.6, min_en=0.0, is_shift=False):
+        def record(steps, text, min_pr=0.6, min_en=0.0, is_shift=False):
             if not text or text == s:
                 return
             en = _english_score(text)
-            # kaydırmalı şifreler yalnız girdiden belirgin derecede okunursa anlamlı
             if is_shift and en < max(0.5, base_en + 0.05):
                 return
             if _printable_ratio(text) < min_pr or en < min_en:
                 return
             sc = score_of(text)
-            prev = best_by_text.get(text)
+            prev = best.get(text)
             if prev is None or sc > prev[1]:
-                best_by_text[text] = (label, sc)
+                best[text] = (steps, sc)
 
-        # hangi çözücüler kullanılsın (yoğun mod kapalıysa kaydırmalıları çıkar)
-        decoders = DECODERS if p["intensive"] else [
-            d for d in DECODERS if d[0] not in SHIFTS]
+        decoders = DECODERS if p["intensive"] else [d for d in DECODERS if d[0] not in SHIFTS]
 
-        # Çok katmanlı zincir araması (derinlik 1–5). Aynı algoritma arka arkaya
-        # tekrar kullanılabilir; görülen metinler bir daha genişletilmez (döngü önleme).
+        # Çok katmanlı zincir araması (derinlik 1–5); aynı algoritma tekrar edebilir.
         depth = max(1, min(5, int(p["depth"])))
         seen = {s}
-
-        # 1. katman
-        frontier = []
+        frontier = []  # (steps, text)
         for name, fn in decoders:
             t = _try_text(lambda fn=fn: fn(s))
             if t is None or t in seen or _printable_ratio(t) < 0.6:
                 continue
             seen.add(t)
-            frontier.append((name, t))
-            record(name, t, is_shift=(name in SHIFTS))
+            steps = [(name, _dparams(name), t)]
+            frontier.append((steps, t))
+            record(steps, t, is_shift=(name in SHIFTS))
         if "%" in s:
             t = _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace"))
             if t and t not in seen:
                 seen.add(t)
-                record("URL decode", t)
+                record([("URL decode", "—", t)], t)
 
-        # 2..depth katmanları
         for _level in range(2, depth + 1):
             if not frontier:
                 break
             expand = sorted(frontier, key=lambda x: _printable_ratio(x[1]), reverse=True)[:10]
             nxt = []
-            for label, text in expand:
+            for steps, text in expand:
                 if len(text) < 2:
                     continue
                 for name2, fn in decoders:
@@ -456,14 +469,15 @@ class AutoAnalyzeOp(Operation):
                     if t2 is None or t2 in seen or _printable_ratio(t2) < 0.6:
                         continue
                     seen.add(t2)
-                    lbl = f"{label} → {name2}"
-                    record(lbl, t2, is_shift=(name2 in SHIFTS))
-                    nxt.append((lbl, t2))
+                    nsteps = steps + [(name2, _dparams(name2), t2)]
+                    record(nsteps, t2, is_shift=(name2 in SHIFTS))
+                    nxt.append((nsteps, t2))
             frontier = nxt
 
-        # ---- tam brute-force: parametrik + anahtarlı algoritmalar ----
+        # ---- tam brute-force: parametrik + anahtarlı ----
         key = (p.get("key") or "").strip()
-        raw = []  # (etiket, metin) — skordan bağımsız, ham gösterim
+        keyshort = key if len(key) <= 16 else key[:16] + "…"
+        raw = []  # (algo, parametre, metin)
         if p["brute"]:
             import math as _math
             from .classical import (AffineOp, RailFenceOp, ScytaleOp, VigenereOp,
@@ -474,84 +488,79 @@ class AutoAnalyzeOp(Operation):
             nlen = len(sclean) or 2
 
             def best_param(make, values):
-                best = None
+                bp = None
                 for v in values:
                     t = _try_text(lambda v=v: make(v))
                     if not t:
                         continue
                     e = _english_score(t)
-                    if best is None or e > best[0]:
-                        best = (e, v, t)
-                return best
+                    if bp is None or e > bp[0]:
+                        bp = (e, v, t)
+                return bp
 
-            # anahtarsız parametrik şifreler → en İngilizce parametre
-            # (sıralı listeye yalnız belirgin İngilizce olanlar girer; hepsi ham bölümde)
             aff = best_param(
                 lambda ab: AffineOp().run(data, {"direction": "Decode", "a": ab[0], "b": ab[1]}),
                 [(a, b) for a in range(1, 26) if _math.gcd(a, 26) == 1 for b in range(26)])
-            # Not: parametrik brute tesadüfen İngilizce-benzeri çıkabildiğinden
-            # yalnız ham (brute) bölümünde listelenir, skorlu listeyi kirletmez.
             if aff:
-                raw.append((f"Affine (a={aff[1][0]}, b={aff[1][1]} · en İngilizce)", aff[2]))
+                raw.append(("Affine", f"a={aff[1][0]}, b={aff[1][1]} (en İngilizce)", aff[2]))
             rf = best_param(lambda n: RailFenceOp().run(data, {"direction": "Decode", "rails": n, "offset": 0}),
                             range(2, min(26, nlen)))
             if rf:
-                raw.append((f"Rail Fence (ray={rf[1]} · en İngilizce)", rf[2]))
+                raw.append(("Rail Fence", f"ray={rf[1]} (en İngilizce)", rf[2]))
             scy = best_param(lambda n: ScytaleOp().run(data, {"direction": "Decode", "cols": n}),
                              range(2, min(26, nlen)))
             if scy:
-                raw.append((f"Scytale (sütun={scy[1]} · en İngilizce)", scy[2]))
+                raw.append(("Scytale", f"sütun={scy[1]} (en İngilizce)", scy[2]))
 
-            # anahtarlı şifreler (hepsi ham bölümde; sıralı listeye yalnız İngilizce olanlar)
             if key:
-                def keyed(nm, fn, min_en=0.80, min_pr=0.6):
+                def keyed(algo, params, fn, min_en=0.80, min_pr=0.6):
                     t = _try_text(fn)
                     if t:
-                        record(nm, t, min_pr=min_pr, min_en=min_en)
-                        raw.append((nm, t))
+                        record([(algo, params, t)], t, min_pr=min_pr, min_en=min_en)
+                        raw.append((algo, params, t))
 
-                keyed("Vigenère (anahtar)", lambda: VigenereOp().run(data, {"direction": "Decode", "key": key}))
-                keyed("Beaufort (anahtar)", lambda: BeaufortOp().run(data, {"direction": "Decode", "key": key}))
-                keyed("Autokey (anahtar)", lambda: AutokeyOp().run(data, {"direction": "Decode", "key": key}))
-                keyed("Playfair (anahtar)", lambda: PlayfairOp().run(data, {"direction": "Decode", "key": key, "filler": "X"}))
-                keyed("Sütun transpozisyonu (anahtar)", lambda: ColumnarOp().run(data, {"direction": "Decode", "key": key, "pad": ""}))
-                keyed("Four-square (anahtar×2)", lambda: FourSquareOp().run(data, {"direction": "Decode", "key1": key, "key2": key}))
-                keyed("ADFGVX (anahtar)", lambda: ADFGVXOp().run(data, {"direction": "Decode",
+                kp = f"anahtar={keyshort}"
+                keyed("Vigenère", kp, lambda: VigenereOp().run(data, {"direction": "Decode", "key": key}))
+                keyed("Beaufort", kp, lambda: BeaufortOp().run(data, {"direction": "Decode", "key": key}))
+                keyed("Autokey", kp, lambda: AutokeyOp().run(data, {"direction": "Decode", "key": key}))
+                keyed("Playfair", kp, lambda: PlayfairOp().run(data, {"direction": "Decode", "key": key, "filler": "X"}))
+                keyed("Sütun transpozisyonu", kp, lambda: ColumnarOp().run(data, {"direction": "Decode", "key": key, "pad": ""}))
+                keyed("Four-square", f"anahtar×2={keyshort}", lambda: FourSquareOp().run(data, {"direction": "Decode", "key1": key, "key2": key}))
+                keyed("ADFGVX", kp, lambda: ADFGVXOp().run(data, {"direction": "Decode",
                       "square": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "key": key}))
                 if key.isdigit():
-                    keyed("Gronsfeld (anahtar)", lambda: GronsfeldOp().run(data, {"direction": "Decode", "key": key}))
-                ku = only_alpha(key).upper()
-                if len(set(ku)) == 26:
-                    keyed("Basit yerine koyma (anahtar)", lambda: SubstitutionOp().run(data, {"direction": "Decode", "key": key}))
+                    keyed("Gronsfeld", kp, lambda: GronsfeldOp().run(data, {"direction": "Decode", "key": key}))
+                if len(set(only_alpha(key).upper())) == 26:
+                    keyed("Basit yerine koyma", kp, lambda: SubstitutionOp().run(data, {"direction": "Decode", "key": key}))
 
-                # Bifid: TÜM periyotları dene (0 = tüm metin, CyberChef uyumlu)
+                # Bifid: tüm periyotlar
                 bif_best = None
                 for per in [0] + list(range(2, 21)):
                     t = _try_text(lambda per=per: BifidOp().run(data, {"direction": "Decode", "key": key, "period": per}))
                     if not t:
                         continue
-                    record(f"Bifid (anahtar, periyot={per})", t, min_en=0.80)
+                    pr = f"anahtar={keyshort}, periyot={per}"
+                    record([("Bifid", pr, t)], t, min_en=0.80)
                     e = _english_score(t)
                     if bif_best is None or e > bif_best[0]:
                         bif_best = (e, per, t)
                     if per == 0:
-                        raw.append(("Bifid (anahtar, periyot=0)", t))
+                        raw.append(("Bifid", pr, t))
                 if bif_best and bif_best[1] != 0:
-                    raw.append((f"Bifid (anahtar, periyot={bif_best[1]} · en İngilizce)", bif_best[2]))
+                    raw.append(("Bifid", f"anahtar={keyshort}, periyot={bif_best[1]} (en İngilizce)", bif_best[2]))
 
-                # XOR + AES
-                keyed("XOR (anahtar, UTF-8 girdi)",
+                keyed("XOR", f"anahtar={keyshort}, UTF-8 girdi",
                       lambda: XOROp().run(data, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}),
                       min_en=0.0, min_pr=0.9)
                 if set(sclean) <= set("0123456789abcdefABCDEF") and len(sclean) % 2 == 0:
-                    keyed("XOR (anahtar, Hex girdi)",
+                    keyed("XOR", f"anahtar={keyshort}, Hex girdi",
                           lambda: XOROp().run(data, {"key": key, "key_fmt": "UTF-8", "in_fmt": "Hex", "out_fmt": "UTF-8"}),
                           min_en=0.0, min_pr=0.9)
                 try:
                     from .modern import AESOp, _HAVE
                     if _HAVE and len(key.encode("utf-8")) in (16, 24, 32):
                         for fmt in ("Base64", "Hex"):
-                            keyed(f"AES-ECB (anahtar, {fmt})",
+                            keyed("AES-ECB", f"anahtar={keyshort}, {fmt} girdi",
                                   lambda f=fmt: AESOp().run(data, {"direction": "Decrypt", "key": key,
                                       "key_fmt": "UTF-8", "mode": "ECB", "iv": "", "iv_fmt": "Hex",
                                       "padding": True, "in_fmt": f, "out_fmt": "UTF-8"}),
@@ -559,33 +568,42 @@ class AutoAnalyzeOp(Operation):
                 except Exception:
                     pass
 
-        candidates = [(lbl, sc, txt) for txt, (lbl, sc) in best_by_text.items()]
-        candidates.sort(key=lambda x: x[1], reverse=True)
-        if base_en >= 0.5:
-            out.append(f"\nNot: Girdi zaten anlamlı metin görünüyor (okunabilirlik %{base_en*100:.0f}).")
-        out.append("\n=== OLASI ÇÖZÜMLER (skora göre) ===")
-        if not candidates:
-            out.append("(anlamlı bir kod çözme bulunamadı — klasik şifre olabilir, "
-                        "frekans/IC analizine ve brute-force araçlarına bakın)")
-        else:
-            for name, score, txt in candidates[:p["top"]]:
-                prev = txt.replace("\n", "⏎")
-                if len(prev) > 120:
-                    prev = prev[:120] + "…"
-                out.append(f"[{score*100:5.1f}%] {name}: {prev}")
+        ranked = sorted([(sc, steps) for _txt, (steps, sc) in best.items()],
+                        key=lambda x: x[0], reverse=True)
+        note = (f"Girdi zaten anlamlı metin görünüyor (okunabilirlik %{base_en*100:.0f})."
+                if base_en >= 0.5 else "")
+        seen2, brute = set(), []
+        for algo, params, txt in raw:
+            if txt in seen2:
+                continue
+            seen2.add(txt)
+            brute.append((algo, params, txt))
 
-        # Brute-force ham sonuçları (skordan bağımsız gösterim)
-        if raw:
-            out.append("\n=== BRUTE-FORCE DENEMELERİ (anahtarlı + parametrik, ham) ===")
-            seen = set()
-            for name, txt in raw:
-                if txt in seen:
-                    continue
-                seen.add(txt)
-                prev = txt.replace("\n", "⏎")
-                if len(prev) > 120:
-                    prev = prev[:120] + "…"
-                out.append(f"• {name}: {prev}")
+        return {"empty": False, "profile": profile, "note": note,
+                "ranked": ranked, "brute": brute, "top": int(p["top"])}
+
+    @staticmethod
+    def _format(st):
+        if st.get("empty"):
+            return "(girdi boş)"
+        out = ["=== GİRDİ PROFİLİ ==="] + st["profile"]
+        if st["note"]:
+            out += ["", "Not: " + st["note"]]
+        out += ["", "=== OLASI ÇÖZÜMLER (skora göre) ==="]
+        if not st["ranked"]:
+            out.append("(anlamlı bir kod çözme bulunamadı — brute-force bölümüne bakın)")
+        else:
+            for score, steps in st["ranked"][:st["top"]]:
+                final = steps[-1][2]
+                out.append(f"[{score*100:5.1f}%] {_short(final)}")
+                for i, (algo, params, res) in enumerate(steps, 1):
+                    pstr = f" [{params}]" if params and params != "—" else ""
+                    out.append(f"      {i}. {algo}{pstr} → {_short(res, 90)}")
+        if st["brute"]:
+            out += ["", "=== BRUTE-FORCE DENEMELERİ (anahtarlı + parametrik, ham) ==="]
+            for algo, params, txt in st["brute"]:
+                pstr = f" [{params}]" if params and params != "—" else ""
+                out.append(f"• {algo}{pstr} → {_short(txt)}")
         return "\n".join(out)
 
 

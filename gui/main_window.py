@@ -17,6 +17,7 @@ from core.version import APP_VERSION
 from .param_panel import ParamPanel
 from .pinboard import PinboardPanel
 from .updater import UpdateChecker, RELEASES_URL, REPO_URL
+from .rich_output import RichOutput
 
 
 class MainWindow(QMainWindow):
@@ -144,9 +145,7 @@ class MainWindow(QMainWindow):
 
         out_box = QGroupBox("Çıktı")
         outl = QVBoxLayout(out_box)
-        self.output = QPlainTextEdit()
-        self.output.setReadOnly(True)
-        self.output.setFont(mono)
+        self.output = RichOutput()
         outl.addWidget(self.output)
 
         cv.addLayout(gk_row)
@@ -379,9 +378,15 @@ class MainWindow(QMainWindow):
         if self.use_global_key.isChecked() and "key" in vals:
             vals["key"] = self.global_key.text()
         try:
-            result = self.current_op.run(self.input.toPlainText(), vals)
-            self.output.setPlainText(result)
-            self.statusBar().showMessage(f"✔ {self.current_op.name} · {len(result)} karakter")
+            if hasattr(self.current_op, "rich"):
+                st = self.current_op.rich(self.input.toPlainText(), vals)
+                self.output.set_magic(st)
+                n = len(st.get("ranked", [])) + len(st.get("brute", []))
+                self.statusBar().showMessage(f"✔ {self.current_op.name} · {n} aday")
+            else:
+                result = self.current_op.run(self.input.toPlainText(), vals)
+                self.output.setPlainText(result)
+                self.statusBar().showMessage(f"✔ {self.current_op.name} · {len(result)} karakter")
         except Exception as e:
             self.output.setPlainText(self._friendly_error(e))
             self.statusBar().showMessage(f"✖ {type(e).__name__}: {e}")
