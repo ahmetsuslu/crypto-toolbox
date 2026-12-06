@@ -341,28 +341,42 @@ def _bits_from(s, zero, one):
     return "".join(m[c] for c in s if c in m)
 
 
-def _grid_bits(data, zero, one, transpose):
+def _grid_bits(data, zero, one, layout="row"):
     """Matris/satır yapısını koruyarak bit dizisi üretir.
 
-    transpose=False → satır-majör (düz; girdideki okuma sırası).
-    transpose=True  → sütun-majör (matrisi transpoze ederek sütun-sütun okur).
-    Satırlar eşit uzunlukta olmak zorunda değil (ragged güvenli).
+    layout:
+      "row"         → satır-majör (düz; girdideki okuma sırası)
+      "col"         → sütun-majör (matrisi transpoze ederek sütun-sütun okur)
+      "spiral_cw"   → saat yönü (⟳) spiral, sol-üstten
+      "spiral_ccw"  → saat tersi (⟲) spiral, sol-üstten
+    Satırlar eşit uzunlukta olmak zorunda değil; spiral için dikdörtgen değilse
+    satır-majöre düşer.
     """
+    # geriye dönük: layout bool olarak gelirse (eski transpose) eşle
+    if layout is True:
+        layout = "col"
+    elif layout is False:
+        layout = "row"
     m = {zero: "0", one: "1"}
     rows = []
     for line in data.splitlines():
         row = [m[c] for c in line if c in m]
         if row:
             rows.append(row)
-    if not transpose:
+    if not rows:
+        return ""
+    if layout == "row":
         return "".join("".join(r) for r in rows)
-    maxc = max((len(r) for r in rows), default=0)
-    out = []
-    for c in range(maxc):
-        for r in rows:
-            if c < len(r):
-                out.append(r[c])
-    return "".join(out)
+    if layout == "col":
+        maxc = max(len(r) for r in rows)
+        return "".join(rows[ri][c] for c in range(maxc)
+                       for ri in range(len(rows)) if c < len(rows[ri]))
+    # spiral: düzgün dikdörtgen gerekli; değilse satır-majöre düş
+    w = len(rows[0])
+    if any(len(r) != w for r in rows):
+        return "".join("".join(r) for r in rows)
+    coords = _spiral_coords(len(rows), w, clockwise=(layout == "spiral_cw"))
+    return "".join(rows[r][c] for (r, c) in coords)
 
 
 def _bits_to_text(bits, bpg, lsb, reverse_all, encoding, pad):
@@ -413,7 +427,8 @@ class BinaryToTextOp(Operation):
                   choices=["MSB (normal)", "LSB (grup ters)"]),
             Param("reverse_all", "Önce tüm biti ters çevir", "bool", default=False),
             Param("matrix", "Matris okuma", "choice", default="Satır-majör (düz)",
-                  choices=["Satır-majör (düz)", "Sütun-majör (transpoze)"]),
+                  choices=["Satır-majör (düz)", "Sütun-majör (transpoze)",
+                           "Spiral ⟳ (saat yönü)", "Spiral ⟲ (saat tersi)"]),
             Param("encoding", "Kodlama", "choice", default="ascii",
                   choices=["ascii", "latin-1", "utf-8"]),
             Param("pad", "Eksik grup", "choice", default="At (drop)",
@@ -444,20 +459,33 @@ class BinaryToTextOp(Operation):
         bpg = max(1, int(p["bits"]))
         lsb = str(p["order"]).startswith("LSB")
         pad = self._PAD.get(p["pad"], "drop")
-        transpose = str(p.get("matrix", "")).startswith("Sütun")
-        bits = _grid_bits(data, zero, one, transpose)
+        bits = _grid_bits(data, zero, one, self._layout(p.get("matrix", "")))
         if not bits:
             return "[HATA] Girdi verilen 0/1 sembolleriyle eşleşmiyor"
         return _bits_to_text(bits, bpg, lsb, bool(p["reverse_all"]), p["encoding"], pad)
 
+    @staticmethod
+    def _layout(mx):
+        mx = str(mx)
+        if mx.startswith("Sütun"):
+            return "col"
+        if "⟳" in mx:
+            return "spiral_cw"
+        if "⟲" in mx:
+            return "spiral_ccw"
+        return "row"
+
+    _LAYOUT_TAG = {"col": " · sütun-majör", "spiral_cw": " · spiral⟳",
+                   "spiral_ccw": " · spiral⟲", "row": ""}
+
     def _auto(self, data, s, distinct, multiline):
         from .analysis import _english_score, _printable_ratio
         a, b = distinct
-        transposes = (False, True) if multiline else (False,)
+        layouts = ["row", "col", "spiral_cw", "spiral_ccw"] if multiline else ["row"]
         cands = []
         for zero, one in ((a, b), (b, a)):
-            for tr in transposes:
-                bits0 = _grid_bits(data, zero, one, tr)
+            for lay in layouts:
+                bits0 = _grid_bits(data, zero, one, lay)
                 for bpg in (8, 7, 5):
                     for lsb in (False, True):
                         for rev in (False, True):
@@ -465,18 +493,18 @@ class BinaryToTextOp(Operation):
                             if not txt:
                                 continue
                             sc = _printable_ratio(txt) * 0.4 + _english_score(txt) * 0.6
-                            cands.append((sc, zero, one, tr, bpg, lsb, rev, txt))
+                            cands.append((sc, zero, one, lay, bpg, lsb, rev, txt))
         if not cands:
             return "[HATA] Çözülebilir aday üretilemedi"
         cands.sort(key=lambda t: t[0], reverse=True)
         head = f"# Otomatik ikili→metin · {len(s)} hane · semboller: '{a}' / '{b}'"
         if multiline:
-            head += " · matris (satır+sütun denendi)"
+            head += " · matris (satır+sütun+spiral denendi)"
         lines = [head, "# (skora göre en olası ayarlar; manuel modda bu ayarları girebilirsin)", ""]
-        for sc, zero, one, tr, bpg, lsb, rev, txt in cands[:10]:
+        for sc, zero, one, lay, bpg, lsb, rev, txt in cands[:10]:
             order = "LSB" if lsb else "MSB"
             tag = (f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order}"
-                   + (" · sütun-majör" if tr else "")
+                   + self._LAYOUT_TAG.get(lay, "")
                    + (" · ters-bit" if rev else ""))
             disp = (txt if len(txt) <= 90 else txt[:90] + "…").replace("\n", "⏎")
             lines.append(f"[{sc:.2f}] {tag}\n        {disp}")
