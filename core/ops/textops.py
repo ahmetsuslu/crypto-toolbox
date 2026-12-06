@@ -1,0 +1,248 @@
+"""Girdi düzenleme / temizleme araçları.
+
+Boşluk silme, kırpma, büyük-küçük harf, bul-değiştir, karakter filtreleme,
+satır işlemleri, gruplama vb. Çıktıyı "⇅ Çıktıyı girdiye taşı" ile başka bir
+araca girdi yapmak için tasarlandı.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from ..operation import Operation, Param
+
+
+class RemoveWhitespaceOp(Operation):
+    name = "Boşlukları sil"
+    category = "Metin düzenleme"
+
+    def params(self):
+        return [Param("what", "Ne silinsin", "choice", default="Tüm boşluklar",
+                      choices=["Tüm boşluklar", "Sadece boşluk ( )", "Satır sonları",
+                               "Sekmeler (tab)", "Boşluk + satır sonu"])]
+
+    def run(self, data, p):
+        w = p["what"]
+        if w == "Tüm boşluklar":
+            return re.sub(r"\s+", "", data)
+        if w == "Sadece boşluk ( )":
+            return data.replace(" ", "")
+        if w == "Satır sonları":
+            return data.replace("\r", "").replace("\n", "")
+        if w == "Sekmeler (tab)":
+            return data.replace("\t", "")
+        return re.sub(r"[ \r\n]+", "", data)
+
+
+class TrimOp(Operation):
+    name = "Kırp (trim)"
+    category = "Metin düzenleme"
+
+    def params(self):
+        return [Param("mode", "Kapsam", "choice", default="Tüm metin",
+                      choices=["Tüm metin", "Her satır"]),
+                Param("side", "Taraf", "choice", default="Her iki",
+                      choices=["Her iki", "Sol", "Sağ"])]
+
+    def _strip(self, s, side):
+        if side == "Sol":
+            return s.lstrip()
+        if side == "Sağ":
+            return s.rstrip()
+        return s.strip()
+
+    def run(self, data, p):
+        if p["mode"] == "Her satır":
+            return "\n".join(self._strip(line, p["side"]) for line in data.splitlines())
+        return self._strip(data, p["side"])
+
+
+class CollapseSpacesOp(Operation):
+    name = "Fazla boşlukları birleştir"
+    category = "Metin düzenleme"
+    description = "Peş peşe boşlukları tek boşluğa indirir."
+
+    def run(self, data, p):
+        return re.sub(r"[ \t]+", " ", data)
+
+
+class ChangeCaseOp(Operation):
+    name = "Büyük / küçük harf"
+    category = "Metin düzenleme"
+
+    def params(self):
+        return [Param("case", "Dönüşüm", "choice", default="Büyük (UPPER)",
+                      choices=["Büyük (UPPER)", "Küçük (lower)", "Baş harf (Title)",
+                               "Cümle (Capitalize)", "Ters (sWAP)"])]
+
+    def run(self, data, p):
+        c = p["case"]
+        if c.startswith("Büyük"):
+            return data.upper()
+        if c.startswith("Küçük"):
+            return data.lower()
+        if c.startswith("Baş"):
+            return data.title()
+        if c.startswith("Cümle"):
+            return data.capitalize()
+        return data.swapcase()
+
+
+class FindReplaceOp(Operation):
+    name = "Bul ve değiştir"
+    category = "Metin düzenleme"
+
+    def params(self):
+        return [Param("find", "Bul", "text", default=""),
+                Param("repl", "Değiştir", "text", default=""),
+                Param("regex", "Düzenli ifade (regex)", "bool", default=False),
+                Param("ignorecase", "Büyük/küçük duyarsız", "bool", default=False)]
+
+    def run(self, data, p):
+        if not p["find"]:
+            return data
+        if p["regex"]:
+            flags = re.IGNORECASE if p["ignorecase"] else 0
+            return re.sub(p["find"], p["repl"], data, flags=flags)
+        if p["ignorecase"]:
+            return re.sub(re.escape(p["find"]), p["repl"].replace("\\", "\\\\"), data, flags=re.IGNORECASE)
+        return data.replace(p["find"], p["repl"])
+
+
+class RemoveCharsOp(Operation):
+    name = "Karakterleri sil"
+    category = "Metin düzenleme"
+    description = "Verilen karakter kümesindeki tüm karakterleri siler."
+
+    def params(self):
+        return [Param("chars", "Silinecek karakterler", "text", default="-: ,")]
+
+    def run(self, data, p):
+        drop = set(p["chars"])
+        return "".join(ch for ch in data if ch not in drop)
+
+
+class KeepOnlyOp(Operation):
+    name = "Sadece belirli karakterleri tut"
+    category = "Metin düzenleme"
+    description = "Seçilen sınıfın dışındaki her şeyi atar (hex, base64 vb. temizlemek için)."
+
+    def params(self):
+        return [Param("klass", "Tutulacak sınıf", "choice", default="Hex (0-9a-f)",
+                      choices=["Hex (0-9a-f)", "Rakam (0-9)", "Harf (A-Za-z)",
+                               "Alfanümerik", "Base64 karakterleri", "İkili (0/1)",
+                               "Yazdırılabilir ASCII", "Özel (aşağıda)"]),
+                Param("custom", "Özel beyaz liste", "text", default="")]
+
+    def run(self, data, p):
+        k = p["klass"]
+        if k.startswith("Hex"):
+            allowed = set("0123456789abcdefABCDEF")
+        elif k.startswith("Rakam"):
+            allowed = set("0123456789")
+        elif k.startswith("Harf"):
+            allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        elif k.startswith("Alfanümerik"):
+            allowed = set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        elif k.startswith("Base64"):
+            allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+        elif k.startswith("İkili"):
+            allowed = set("01")
+        elif k.startswith("Yazdırılabilir"):
+            return "".join(ch for ch in data if 32 <= ord(ch) < 127)
+        else:
+            allowed = set(p["custom"])
+        return "".join(ch for ch in data if ch in allowed)
+
+
+class LineOpsOp(Operation):
+    name = "Satır işlemleri"
+    category = "Metin düzenleme"
+
+    def params(self):
+        return [Param("op", "İşlem", "choice", default="Benzersiz (unique)",
+                      choices=["Sırala (A→Z)", "Sırala (Z→A)", "Benzersiz (unique)",
+                               "Ters sırala", "Boş satırları sil", "Sırala + benzersiz"])]
+
+    def run(self, data, p):
+        lines = data.splitlines()
+        op = p["op"]
+        if op == "Sırala (A→Z)":
+            lines = sorted(lines)
+        elif op == "Sırala (Z→A)":
+            lines = sorted(lines, reverse=True)
+        elif op == "Benzersiz (unique)":
+            seen, out = set(), []
+            for ln in lines:
+                if ln not in seen:
+                    seen.add(ln); out.append(ln)
+            lines = out
+        elif op == "Ters sırala":
+            lines = lines[::-1]
+        elif op == "Boş satırları sil":
+            lines = [ln for ln in lines if ln.strip()]
+        elif op == "Sırala + benzersiz":
+            lines = sorted(set(lines))
+        return "\n".join(lines)
+
+
+class FilterLinesOp(Operation):
+    name = "Satırları filtrele"
+    category = "Metin düzenleme"
+
+    def params(self):
+        return [Param("mode", "Koşul", "choice", default="İçerenler",
+                      choices=["İçerenler", "İçermeyenler", "Regex eşleşenler"]),
+                Param("pattern", "Metin / desen", "text", default="")]
+
+    def run(self, data, p):
+        pat = p["pattern"]
+        lines = data.splitlines()
+        if not pat:
+            return data
+        if p["mode"] == "İçerenler":
+            return "\n".join(l for l in lines if pat in l)
+        if p["mode"] == "İçermeyenler":
+            return "\n".join(l for l in lines if pat not in l)
+        rx = re.compile(pat)
+        return "\n".join(l for l in lines if rx.search(l))
+
+
+class ChunkOp(Operation):
+    name = "Gruplara böl"
+    category = "Metin düzenleme"
+    description = "Her N karakterde bir ayraç ekler (örn. hex'i 2'şerli gruplamak)."
+
+    def params(self):
+        return [Param("n", "Grup boyutu", "int", default=2, minimum=1, maximum=1000),
+                Param("delim", "Ayraç", "text", default=" "),
+                Param("strip_ws", "Önce boşlukları sil", "bool", default=True)]
+
+    def run(self, data, p):
+        s = re.sub(r"\s+", "", data) if p["strip_ws"] else data
+        n = p["n"]
+        return p["delim"].join(s[i:i + n] for i in range(0, len(s), n))
+
+
+class NormalizeUnicodeOp(Operation):
+    name = "Unicode normalleştir"
+    category = "Metin düzenleme"
+    description = "NFC/NFKC/NFD/NFKD; gizli/kontrol karakterlerini isteğe bağlı siler."
+
+    def params(self):
+        return [Param("form", "Biçim", "choice", default="NFKC",
+                      choices=["NFC", "NFKC", "NFD", "NFKD"]),
+                Param("strip_ctrl", "Kontrol/görünmez karakterleri sil", "bool", default=False)]
+
+    def run(self, data, p):
+        out = unicodedata.normalize(p["form"], data)
+        if p["strip_ctrl"]:
+            out = "".join(ch for ch in out if unicodedata.category(ch)[0] != "C" or ch in "\r\n\t")
+        return out
+
+
+OPERATIONS = [
+    RemoveWhitespaceOp(), TrimOp(), CollapseSpacesOp(), ChangeCaseOp(),
+    FindReplaceOp(), RemoveCharsOp(), KeepOnlyOp(), LineOpsOp(),
+    FilterLinesOp(), ChunkOp(), NormalizeUnicodeOp(),
+]

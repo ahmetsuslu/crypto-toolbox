@@ -1,0 +1,169 @@
+"""Sayısal/temsil dönüşümleri.
+
+Harf↔rakam eşlemesi (özel alfabe) ve "tek büyük tamsayı ↔ bayt" dönüşümü.
+Bu ikisi zincirlendiğinde, harflerin rakamlara haritalanıp tek bir dev
+ondalık sayı olarak baytlara (ASCII) çözüldüğü şemalar da çözülür.
+
+Örnek:
+  girdi = "bcdbcbbf..." (yalnız bir alfabedeki harfler)
+  1) Harf↔rakam  (alfabe "oabcdefghi": o=0,a=1…i=9, Decode)  → ondalık sayı
+  2) Büyük tamsayı↔bayt (taban 10, big-endian, Decode)      → ASCII metin
+"""
+from __future__ import annotations
+
+from ..operation import Operation, Param
+from ..util import to_bytes, from_bytes
+
+_BASES = {"10 (ondalık)": 10, "16 (hex)": 16, "8 (sekizli)": 8, "2 (ikili)": 2}
+_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+class LetterDigitOp(Operation):
+    name = "Harf ↔ rakam eşlemesi"
+    category = "Dönüşüm"
+    description = ("Harfleri bir alfabedeki konumlarına göre rakama çevirir. "
+                   "Varsayılan 'oabcdefghi' → o=0, a=1, … i=9. "
+                   "Decode = harf→rakam, Encode = rakam→harf.")
+
+    def params(self):
+        return [Param("direction", "Yön", "choice", default="Decode (harf→rakam)",
+                      choices=["Decode (harf→rakam)", "Encode (rakam→harf)"]),
+                Param("alphabet", "Konum alfabesi", "text", default="oabcdefghi",
+                      help="Soldan sağa 0,1,2,… değerlerini temsil eder."),
+                Param("ignore_case", "Büyük/küçük duyarsız", "bool", default=True),
+                Param("keep_unknown", "Tanınmayanları koru", "bool", default=False)]
+
+    def run(self, data, p):
+        alpha = p["alphabet"]
+        if p["ignore_case"]:
+            alpha = alpha.lower()
+        pos = {ch: i for i, ch in enumerate(alpha)}
+        out = []
+        if p["direction"].startswith("Decode"):
+            for ch in data:
+                key = ch.lower() if p["ignore_case"] else ch
+                if key in pos:
+                    out.append(str(pos[key]))
+                elif p["keep_unknown"]:
+                    out.append(ch)
+            return "".join(out)
+        # Encode: rakam/sayı → harf
+        i = 0
+        while i < len(data):
+            ch = data[i]
+            if ch.isdigit():
+                v = int(ch)
+                if v < len(alpha):
+                    out.append(alpha[v])
+                i += 1
+            elif p["keep_unknown"]:
+                out.append(ch)
+                i += 1
+            else:
+                i += 1
+        return "".join(out)
+
+
+class BigIntBytesOp(Operation):
+    name = "Büyük tamsayı ↔ bayt"
+    category = "Dönüşüm"
+    description = ("Girdinin tamamını TEK bir büyük tamsayı olarak okur ve "
+                   "baytlara çevirir (ör. 63 haneli ondalık → 26 baytlık ASCII). "
+                   "Decode = sayı→bayt, Encode = bayt→sayı.")
+
+    def params(self):
+        return [Param("direction", "Yön", "choice", default="Decode (sayı→bayt)",
+                      choices=["Decode (sayı→bayt)", "Encode (bayt→sayı)"]),
+                Param("base", "Sayı tabanı", "choice", default="10 (ondalık)",
+                      choices=list(_BASES.keys())),
+                Param("endian", "Bayt sırası", "choice", default="big",
+                      choices=["big", "little"]),
+                Param("byte_fmt", "Bayt ↔ metin formatı", "choice", default="UTF-8",
+                      choices=["UTF-8", "Latin-1", "Hex", "Base64"])]
+
+    def run(self, data, p):
+        base = _BASES[p["base"]]
+        valid = set(_DIGITS[:base]) | set(_DIGITS[:base].upper())
+        if p["direction"].startswith("Decode"):
+            clean = "".join(ch for ch in data if ch in valid)
+            if not clean:
+                raise ValueError("Geçerli rakam bulunamadı")
+            n = int(clean, base)
+            length = max(1, (n.bit_length() + 7) // 8)
+            b = n.to_bytes(length, p["endian"])
+            return from_bytes(b, p["byte_fmt"])
+        b = to_bytes(data, p["byte_fmt"])
+        n = int.from_bytes(b, p["endian"])
+        if base == 10:
+            return str(n)
+        if base == 16:
+            return format(n, "x")
+        if base == 8:
+            return format(n, "o")
+        return format(n, "b")
+
+
+class LetterBigIntOp(Operation):
+    name = "★ Harf→rakam→büyük tamsayı→bayt (tek adım)"
+    category = "Dönüşüm"
+    description = ("Harf→rakam ve büyük tamsayı→bayt adımlarını tek seferde yapar: "
+                   "harfler bir alfabedeki konumlarına göre rakama, tüm diziliş tek "
+                   "bir büyük ondalık sayıya, o da baytlara (ASCII) çevrilir.")
+
+    def params(self):
+        return [Param("alphabet", "Konum alfabesi", "text", default="oabcdefghi"),
+                Param("endian", "Bayt sırası", "choice", default="big",
+                      choices=["big", "little"]),
+                Param("byte_fmt", "Çıkış formatı", "choice", default="UTF-8",
+                      choices=["UTF-8", "Latin-1", "Hex", "Base64"])]
+
+    def run(self, data, p):
+        digits = LetterDigitOp().run(data, {
+            "direction": "Decode (harf→rakam)", "alphabet": p["alphabet"],
+            "ignore_case": True, "keep_unknown": False})
+        return BigIntBytesOp().run(digits, {
+            "direction": "Decode (sayı→bayt)", "base": "10 (ondalık)",
+            "endian": p["endian"], "byte_fmt": p["byte_fmt"]})
+
+
+class ABBinaryOp(Operation):
+    name = "İki sembollü ikili (a/b → metin)"
+    category = "Dönüşüm"
+    description = ("İki harfi ikili bite eşler (varsayılan a=0, b=1), N-bitlik "
+                   "gruplar hâlinde ASCII'ye çevirir. Örn: abbababb → 'm'.")
+
+    def params(self):
+        return [Param("direction", "Yön", "choice", default="Decode (a/b→metin)",
+                      choices=["Decode (a/b→metin)", "Encode (metin→a/b)"]),
+                Param("zero", "0 sembolü", "text", default="a"),
+                Param("one", "1 sembolü", "text", default="b"),
+                Param("bits", "Grup bit sayısı", "int", default=8, minimum=1, maximum=32),
+                Param("ignore_case", "Büyük/küçük duyarsız", "bool", default=True)]
+
+    def run(self, data, p):
+        z = (p["zero"] or "a")[:1]
+        o = (p["one"] or "b")[:1]
+        if p["ignore_case"]:
+            z, o = z.lower(), o.lower()
+        n = int(p["bits"])
+        if p["direction"].startswith("Decode"):
+            bits = []
+            for ch in data:
+                c = ch.lower() if p["ignore_case"] else ch
+                if c == z:
+                    bits.append("0")
+                elif c == o:
+                    bits.append("1")
+            out = []
+            for i in range(0, len(bits) - len(bits) % n, n):
+                out.append(chr(int("".join(bits[i:i + n]), 2)))
+            return "".join(out)
+        # Encode
+        out = []
+        for ch in data:
+            b = format(ord(ch), "0{}b".format(n))[-n:]
+            out.append("".join(o if x == "1" else z for x in b))
+        return "".join(out)
+
+
+OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp()]
