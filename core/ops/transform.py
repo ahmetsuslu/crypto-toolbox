@@ -379,6 +379,29 @@ def _grid_bits(data, zero, one, layout="row"):
     return "".join(rows[r][c] for (r, c) in coords)
 
 
+def _factor_shapes(n, max_shapes=40):
+    """n uzunluğu için (satır, sütun) matris çiftleri; r,c ≥ 2 (kare dahil, kare şart değil)."""
+    shapes = []
+    r = 2
+    while r * r <= n:
+        if n % r == 0:
+            c = n // r
+            shapes.append((r, c))
+            if c != r:
+                shapes.append((c, r))   # devrik boyut da (ör. 14×14 dışı 2×98/98×2)
+        r += 1
+    return shapes[:max_shapes]
+
+
+def _read_shape(bits, r, c, layout):
+    """Düz bit dizisini r×c matrise (satır-majör) dizip verilen düzende okur."""
+    grid = [bits[i * c:(i + 1) * c] for i in range(r)]
+    if layout == "col":
+        return "".join(grid[ri][ci] for ci in range(c) for ri in range(r))
+    coords = _spiral_coords(r, c, clockwise=(layout == "spiral_cw"))
+    return "".join(grid[rr][cc] for (rr, cc) in coords)
+
+
 def _bits_to_text(bits, bpg, lsb, reverse_all, encoding, pad):
     """Bit dizisini metne çevirir (bkz. BinaryToTextOp parametreleri)."""
     if reverse_all:
@@ -481,11 +504,31 @@ class BinaryToTextOp(Operation):
     def _auto(self, data, s, distinct, multiline):
         from .analysis import _english_score, _printable_ratio
         a, b = distinct
-        layouts = ["row", "col", "spiral_cw", "spiral_ccw"] if multiline else ["row"]
+        _SHAPE = (("col", "sütun-majör"), ("spiral_cw", "spiral⟳"), ("spiral_ccw", "spiral⟲"))
         cands = []
+        n_shapes = 0
         for zero, one in ((a, b), (b, a)):
-            for lay in layouts:
-                bits0 = _grid_bits(data, zero, one, lay)
+            base = _bits_from(s, zero, one)
+            seen = set()
+            readouts = []                       # (etiket, bitdizisi)
+
+            def add(label, bits0):
+                if bits0 and bits0 not in seen:
+                    seen.add(bits0)
+                    readouts.append((label, bits0))
+
+            add("satır-majör", base)
+            if multiline:                        # girdi zaten matris biçiminde verildiyse
+                for lay, tag in _SHAPE:
+                    add(f"{tag} (verilen)", _grid_bits(data, zero, one, lay))
+            if len(base) <= 20000:               # düz diziyi olası matrislere diz (kare şart değil)
+                shapes = _factor_shapes(len(base))
+                n_shapes = len(shapes)
+                for (r, c) in shapes:
+                    for lay, tag in _SHAPE:
+                        add(f"{tag} {r}×{c}", _read_shape(base, r, c, lay))
+
+            for label, bits0 in readouts:
                 for bpg in (8, 7, 5):
                     for lsb in (False, True):
                         for rev in (False, True):
@@ -493,18 +536,20 @@ class BinaryToTextOp(Operation):
                             if not txt:
                                 continue
                             sc = _printable_ratio(txt) * 0.4 + _english_score(txt) * 0.6
-                            cands.append((sc, zero, one, lay, bpg, lsb, rev, txt))
+                            cands.append((sc, zero, one, label, bpg, lsb, rev, txt))
         if not cands:
             return "[HATA] Çözülebilir aday üretilemedi"
         cands.sort(key=lambda t: t[0], reverse=True)
         head = f"# Otomatik ikili→metin · {len(s)} hane · semboller: '{a}' / '{b}'"
         if multiline:
-            head += " · matris (satır+sütun+spiral denendi)"
+            head += " · verilen matris + "
+        else:
+            head += " · "
+        head += f"{n_shapes} olası matris boyutu (satır/sütun/spiral) denendi"
         lines = [head, "# (skora göre en olası ayarlar; manuel modda bu ayarları girebilirsin)", ""]
-        for sc, zero, one, lay, bpg, lsb, rev, txt in cands[:10]:
+        for sc, zero, one, label, bpg, lsb, rev, txt in cands[:10]:
             order = "LSB" if lsb else "MSB"
-            tag = (f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order}"
-                   + self._LAYOUT_TAG.get(lay, "")
+            tag = (f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order} · {label}"
                    + (" · ters-bit" if rev else ""))
             disp = (txt if len(txt) <= 90 else txt[:90] + "…").replace("\n", "⏎")
             lines.append(f"[{sc:.2f}] {tag}\n        {disp}")
