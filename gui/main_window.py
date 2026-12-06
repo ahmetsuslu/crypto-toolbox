@@ -736,6 +736,17 @@ class MainWindow(QMainWindow):
         if not menu.isEmpty():
             menu.exec(self.recipe_tree.viewport().mapToGlobal(pos))
 
+    def _exit_node_mode(self):
+        """Düğüm düzenleme modundan çık: girdi kutusunu düzenlenebilir reçete-kaynağına
+        döndür. (Bir çocuk düğüm seçiliyken silme/temizleme sonrası girdinin salt-okunur
+        kilitli kalmasını önler.)"""
+        self.current_step = None
+        self.input.blockSignals(True)
+        self.input.setReadOnly(False)
+        if self.input.toPlainText() != self.recipe_src:
+            self.input.setPlainText(self.recipe_src)
+        self.input.blockSignals(False)
+
     def _step_remove(self):
         node = self.current_step
         if not isinstance(node, dict):
@@ -743,13 +754,17 @@ class MainWindow(QMainWindow):
             return
         parent = node["parent"]
         (parent["children"] if parent else self.recipe).remove(node)
-        self.current_step = None
+        self._exit_node_mode()
         self._rebuild_recipe_tree()
-        self._run_recipe()
+        if self.recipe:
+            self._run_recipe()
+        else:
+            self.output.clear()
+            self.statusBar().showMessage("Reçete boşaldı")
 
     def _recipe_clear(self):
         self.recipe = []
-        self.current_step = None
+        self._exit_node_mode()
         self._rebuild_recipe_tree()
         self.output.clear()
         self.statusBar().showMessage("Reçete temizlendi")
