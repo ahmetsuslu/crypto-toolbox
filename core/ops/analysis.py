@@ -425,6 +425,17 @@ class AutoAnalyzeOp(Operation):
         SHIFTS = {"ROT13", "Atbash", "Caesar"}
         base_en = _english_score(s)
 
+        # Canlı ilerleme geri-çağrısı (ayrı pencere için). Yoksa boş işlem.
+        cb = p.get("progress")
+
+        def emit(msg):
+            if cb:
+                cb(msg)
+
+        def _pv(t):
+            t = t.replace("\n", "⏎")
+            return t if len(t) <= 70 else t[:70] + "…"
+
         def score_of(t):
             return _printable_ratio(t) * 0.5 + _english_score(t) * 0.5
 
@@ -440,6 +451,9 @@ class AutoAnalyzeOp(Operation):
             prev = best.get(text)
             if prev is None or sc > prev[1]:
                 best[text] = (steps, sc)
+                if prev is None:
+                    chain = " → ".join(st[0] for st in steps)
+                    emit(f"   ✓ elde edildi  [{chain}]  →  {_pv(text)}")
 
         intensive = p.get("intensive", True)
         do_brute = p.get("brute", False)
@@ -451,7 +465,12 @@ class AutoAnalyzeOp(Operation):
 
         # İlk tur: TÜM çözücüleri girdiye bir kez uygula (sonucu ne olursa olsun) —
         # brute-force'un gerçekten tüm algoritmaları denediği görünür olsun.
-        sweep = [(name, _try_text(lambda fn=fn: fn(s))) for name, fn in DECODERS]
+        emit("İlk tur — tüm çözücüler girdiye uygulanıyor:")
+        sweep = []
+        for name, fn in DECODERS:
+            t = _try_text(lambda fn=fn: fn(s))
+            sweep.append((name, t))
+            emit(f"   · {name}: " + (_pv(t) if t is not None else "(uygulanamadı)"))
 
         # Permütasyon araması: her katmanda çözücüler, her dal (iyi/kötü ayırt
         # etmeksizin) genişletilir. Kaydırmalı şifreler (ROT13/Atbash/Caesar) yalnız
@@ -462,8 +481,10 @@ class AutoAnalyzeOp(Operation):
         truncated = False
         seen = {s}
         frontier = [([], s)]  # (steps, text)
+        emit(f"Zincir araması başlıyor (derinlik {depth})…")
         for _level in range(depth):
             use = decoders if _level == 0 else decoders_deep
+            emit(f"{_level + 1}. katman taranıyor… ({len(frontier)} dal)")
             nxt = []
             for steps, text in frontier:
                 if not text:
@@ -517,26 +538,33 @@ class AutoAnalyzeOp(Operation):
                         bp = (e, v, t)
                 return bp
 
+            emit("Parametrik şifreler (Affine/Rail Fence/Scytale) tüm parametrelerle deneniyor…")
             aff = best_param(
                 lambda ab: AffineOp().run(data, {"direction": "Decode", "a": ab[0], "b": ab[1]}),
                 [(a, b) for a in range(1, 26) if _math.gcd(a, 26) == 1 for b in range(26)])
             if aff:
                 raw.append(("Affine", f"a={aff[1][0]}, b={aff[1][1]} (en İngilizce)", aff[2]))
+                emit(f"   · Affine [a={aff[1][0]}, b={aff[1][1]}]  →  {_pv(aff[2])}")
             rf = best_param(lambda n: RailFenceOp().run(data, {"direction": "Decode", "rails": n, "offset": 0}),
                             range(2, min(26, nlen)))
             if rf:
                 raw.append(("Rail Fence", f"ray={rf[1]} (en İngilizce)", rf[2]))
+                emit(f"   · Rail Fence [ray={rf[1]}]  →  {_pv(rf[2])}")
             scy = best_param(lambda n: ScytaleOp().run(data, {"direction": "Decode", "cols": n}),
                              range(2, min(26, nlen)))
             if scy:
                 raw.append(("Scytale", f"sütun={scy[1]} (en İngilizce)", scy[2]))
+                emit(f"   · Scytale [sütun={scy[1]}]  →  {_pv(scy[2])}")
 
             if key:
+                emit(f"Anahtarlı şifreler deneniyor (anahtar: {keyshort})…")
+
                 def keyed(algo, params, fn, min_en=0.80, min_pr=0.6):
                     t = _try_text(fn)
                     if t:
                         record([(algo, params, t)], t, min_pr=min_pr, min_en=min_en)
                         raw.append((algo, params, t))
+                        emit(f"   · {algo} [{params}]  →  {_pv(t)}")
 
                 kp = f"anahtar={keyshort}"
                 keyed("Vigenère", kp, lambda: VigenereOp().run(data, {"direction": "Decode", "key": key}))
@@ -560,6 +588,7 @@ class AutoAnalyzeOp(Operation):
                         continue
                     pr = f"anahtar={keyshort}, periyot={per}"
                     record([("Bifid", pr, t)], t, min_en=0.80)
+                    emit(f"   · Bifid [periyot={per}]  →  {_pv(t)}")
                     e = _english_score(t)
                     if bif_best is None or e > bif_best[0]:
                         bif_best = (e, per, t)
