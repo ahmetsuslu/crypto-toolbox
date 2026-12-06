@@ -82,7 +82,7 @@ class BruteForceDialog(QDialog):
         self.copy_btn = QPushButton("Panoya kopyala")
         self.close_btn = QPushButton("Kapat")
         self.copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.output.toPlainText()))
-        self.close_btn.clicked.connect(self.accept)
+        self.close_btn.clicked.connect(self.close)
         btns.addStretch()
         btns.addWidget(self.copy_btn)
         btns.addWidget(self.close_btn)

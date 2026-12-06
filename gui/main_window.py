@@ -358,9 +358,19 @@ class MainWindow(QMainWindow):
             if k not in seen:
                 seen.add(k)
                 ukeys.append(k)
+        # Önceki brute-force penceresi varsa kapat (üst üste birikmesin)
+        if getattr(self, "_brute_dlg", None) is not None:
+            try:
+                self._brute_dlg.close()
+            except Exception:
+                pass
         op = self.registry.get("★ Otomatik analiz (Magic)")
-        self._brute_dlg = BruteForceDialog(op, text, ukeys, 20, self)
-        self._brute_dlg.show()
+        dlg = BruteForceDialog(op, text, ukeys, 20, self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._brute_dlg = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
         self.statusBar().showMessage(f"Tam brute-force başladı · {len(ukeys)} anahtar · derinlik 20")
 
     def _pin_from(self, widget):
