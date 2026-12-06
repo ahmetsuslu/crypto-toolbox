@@ -230,17 +230,17 @@ class SpiralOp(Operation):
 
 
 class RadixOp(Operation):
-    name = "Sayı tabanı çevirici"
+    name = "Taban / hex çevirici"
     category = "Dönüşüm"
-    description = ("Bir veya boşlukla ayrılmış birçok sayıyı tabanlar arası çevirir: "
-                   "255 ↔ ff ↔ 11111111 ↔ 377. 0x/0b/0o önekleri 'Oto'da algılanır.")
+    description = ("Metin ve sayıları tabanlar arası çevirir: Metin↔hex/ikili/sekizli/ondalık "
+                   "ve sayı↔sayı (255 ↔ ff ↔ 11111111). 0x/0b/0o önekleri 'Oto'da algılanır.")
 
-    _BASES_IN = ["Oto (önekten)", "2 (ikili)", "8 (sekizli)", "10 (ondalık)", "16 (hex)"]
-    _BASES_OUT = ["2 (ikili)", "8 (sekizli)", "10 (ondalık)", "16 (hex)"]
+    _BASES_IN = ["Metin (UTF-8)", "Oto (önekten)", "2 (ikili)", "8 (sekizli)", "10 (ondalık)", "16 (hex)"]
+    _BASES_OUT = ["Metin (UTF-8)", "2 (ikili)", "8 (sekizli)", "10 (ondalık)", "16 (hex)"]
 
     def params(self):
-        return [Param("from_base", "Giriş tabanı", "choice", default="10 (ondalık)", choices=self._BASES_IN),
-                Param("to_base", "Çıkış tabanı", "choice", default="16 (hex)", choices=self._BASES_OUT),
+        return [Param("from_base", "Giriş", "choice", default="Metin (UTF-8)", choices=self._BASES_IN),
+                Param("to_base", "Çıkış", "choice", default="16 (hex)", choices=self._BASES_OUT),
                 Param("upper", "Hex büyük harf", "bool", default=False),
                 Param("prefix", "Önek ekle (0x/0b/0o)", "bool", default=False),
                 Param("pad", "Hex'i çift haneye tamamla", "bool", default=False)]
@@ -256,33 +256,59 @@ class RadixOp(Operation):
                 return int(t, 8)
             return int(t, 10)
         base = int(fb.split()[0])
-        t = re.sub(r"^0[xbo]", "", t)
-        return int(t, base)
+        return int(re.sub(r"^0[xbo]", "", t), base)
 
-    def _fmt(self, n, base, p):
+    def _bytestream(self, data, base):
+        if base == 16:
+            h = re.sub(r"[^0-9a-fA-F]", "", data)
+            return [int(h[i:i + 2], 16) for i in range(0, len(h) - len(h) % 2, 2)]
+        if base == 2:
+            b = re.sub(r"[^01]", "", data)
+            return [int(b[i:i + 8], 2) for i in range(0, len(b) - len(b) % 8, 8)]
+        return [int(t) for t in re.split(r"[\s,]+", data.strip()) if t]
+
+    def _fmt(self, n, base, p, pad2=False):
         neg = n < 0
         n = abs(n)
         if base == 10:
             s = str(n)
         elif base == 16:
             s = format(n, "x")
-            if p["pad"] and len(s) % 2:
-                s = "0" + s
+            if pad2 or p["pad"]:
+                if len(s) % 2:
+                    s = "0" + s
             if p["upper"]:
                 s = s.upper()
         elif base == 8:
             s = format(n, "o")
         else:
             s = format(n, "b")
+            if pad2:
+                s = s.zfill(8)
         if p["prefix"]:
             s = {2: "0b", 8: "0o", 16: "0x", 10: ""}[base] + s
         return ("-" + s) if neg else s
 
     def run(self, data, p):
-        fb = p["from_base"]
-        tb = int(p["to_base"].split()[0])
-        toks = [t for t in re.split(r"[\s,]+", data.strip()) if t]
-        return " ".join(self._fmt(self._parse(t, fb), tb, p) for t in toks)
+        fb, tbs = p["from_base"], p["to_base"]
+        text_in = fb.startswith("Metin")
+        text_out = tbs.startswith("Metin")
+
+        if text_in:
+            nums, src_byte = list(data.encode("utf-8")), True
+        elif text_out:
+            nums, src_byte = self._bytestream(data, int(fb.split()[0])), True
+        else:
+            nums = [self._parse(t, fb) for t in re.split(r"[\s,]+", data.strip()) if t]
+            src_byte = False
+
+        if text_out:
+            return bytes(n & 0xFF for n in nums).decode("utf-8", "replace")
+        tb = int(tbs.split()[0])
+        parts = [self._fmt(n, tb, p, pad2=src_byte) for n in nums]
+        if src_byte and tb in (16, 2) and not p["prefix"]:
+            return "".join(parts)   # bayt akışı → bitişik
+        return " ".join(parts)
 
 
 OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp(),
