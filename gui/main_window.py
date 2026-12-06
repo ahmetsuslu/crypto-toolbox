@@ -22,6 +22,22 @@ from .brute import BruteForceDialog
 from .flow import FlowDialog
 
 
+# ★ GSMG — puzzle'a özel araçlar (ağaçta kısayol grubu; asıl kategorileri değişmez)
+GSMG_TOOLS = [
+    "★ Otomatik analiz (Magic)",
+    "OpenSSL AES (enc -pass)", "AES",
+    "Beaufort", "Vigenère", "Bifid", "Hill", "Playfair", "ADFGVX",
+    "Straddling checkerboard",
+    "Spiral kodlama", "Taban / hex çevirici",
+    "★ Harf→rakam→büyük tamsayı→bayt (tek adım)", "Harf ↔ rakam eşlemesi",
+    "İki sembollü ikili (a/b → metin)", "Büyük tamsayı ↔ bayt",
+    "SHA-256", "MD5", "Hash (tüm algoritmalar)", "HMAC",
+    "Base64", "Base58 (Bitcoin)", "Base16 / Hex", "A1Z26",
+    "XOR (anahtarlı)",
+    "Index of Coincidence", "Frekans analizi", "İngilizce skoru (χ²)",
+]
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -384,6 +400,19 @@ class MainWindow(QMainWindow):
     def _populate_tree(self):
         self.tree.clear()
         total = 0
+        # ★ GSMG — ilgili araçların kısayolu (asıl kategorilerinden taşınmaz)
+        present = {o.name for o in self.registry.all()}
+        gsmg = [n for n in GSMG_TOOLS if n in present]
+        if gsmg:
+            g = QTreeWidgetItem(["★ GSMG"])
+            f = g.font(0); f.setBold(True); g.setFont(0, f)
+            g.setToolTip(0, "GSMG puzzle için derlenmiş araçlar. Tam Brute-Force: alttaki 🔨 butonu.")
+            for n in gsmg:
+                ch = QTreeWidgetItem([n])
+                ch.setData(0, Qt.UserRole, n)
+                g.addChild(ch)
+            self.tree.addTopLevelItem(g)
+            g.setExpanded(True)
         for cat in self.registry.categories():
             parent = QTreeWidgetItem([cat])
             parent.setExpanded(True)
