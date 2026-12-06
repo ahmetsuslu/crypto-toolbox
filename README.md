@@ -5,6 +5,8 @@ arayüzde toplayan, PySide6 (Qt) tabanlı bir uygulama. Her aracın parametreler
 birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 **otomatik** olarak üretir.
 
+> GSMG puzzle'a özel araç haritası ve iş akışı için: [GSMG.md](GSMG.md)
+
 ## Özellikler
 
 - 80+ araç, 8 kategori; soldan seç-çalıştır.

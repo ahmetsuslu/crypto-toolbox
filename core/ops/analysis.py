@@ -703,8 +703,21 @@ def _aes_cbc_iv_prefixed(kval, kfmt, raw):
     return pt.decode("utf-8", "replace")
 
 
+#: Tam Brute-Force'ta açılıp kapatılabilen algoritma aileleri (GUI onay kutuları)
+BRUTE_FAMILIES = [
+    ("encoding", "Kodlama çözücüleri (Base64/Hex/…)"),
+    ("shifts", "Kaydırmalı (ROT13/Atbash/Caesar)"),
+    ("spiral", "Spiral kodlama"),
+    ("classical", "Anahtarlı klasik (Vigenère/Beaufort/Bifid/Playfair/…)"),
+    ("straddling", "Straddling checkerboard"),
+    ("xor", "XOR (ham + hash-türetilmiş)"),
+    ("aes", "AES (ham/hash anahtar, ECB/CBC)"),
+    ("openssl", "OpenSSL AES (parola=sha256hex, EVP_BytesToKey)"),
+]
+
+
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
-                  emit=None, should_stop=None):
+                  emit=None, should_stop=None, enabled=None):
     """Gerçek genişlik-önce brute-force.
 
     Her turda girdinin TÜM algoritmalardan (kodlama çözücüleri + her anahtarla
@@ -723,6 +736,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         AESOp, OpenSSLAESOp, _HAVE, osl = None, None, False, None
 
     s = (s or "").strip()
+    EN = enabled if isinstance(enabled, dict) else {}
+
+    def on(k):
+        return EN.get(k, True)
 
     def _e(m):
         if emit:
@@ -744,14 +761,21 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             raise ValueError
         return r
 
-    # brute'a özel kodlama çözücüleri (inline Magic'i etkilemez)
-    brute_keyless = list(DECODERS) + [("Spiral", _spiral_dec)]
+    # brute'a özel kodlama çözücüleri (seçime göre)
+    brute_keyless = []
+    if on("encoding"):
+        brute_keyless += [d for d in DECODERS if d[0] not in SHIFTS]
+    if on("shifts"):
+        brute_keyless += [d for d in DECODERS if d[0] in SHIFTS]
+    if on("spiral"):
+        brute_keyless += [("Spiral", _spiral_dec)]
+    any_keyed = any(on(k) for k in ("classical", "straddling", "xor", "aes", "openssl"))
 
     def keyed_results(text, key):
         """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler."""
         out = []
         ks = key if len(key) <= 16 else key[:16] + "…"
-        if _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
+        if on("classical") and _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
             for nm, op, kw in (
                 ("Vigenère", vig, {"direction": "Decode", "key": key}),
                 ("Beaufort", bea, {"direction": "Decode", "key": key}),
@@ -778,7 +802,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     pass
         # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
         ndig = sum(c.isdigit() for c in text)
-        if ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
+        if on("straddling") and ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
             for b1, b2 in ((2, 6), (0, 9), (3, 7)):
                 try:
                     r = scb.run(text, {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2})
@@ -786,22 +810,21 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                         out.append(("Straddling", f"anahtar={ks}, boş={b1}{b2}", r))
                 except Exception:
                     pass
-        try:
-            out.append(("XOR", f"anahtar={ks}", xor.run(text, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
-        except Exception:
-            pass
-
-        # Hash-TÜRETİLMİŞ anahtarlar: gerçek kriptoda anahtar genelde hash(parola)'dır.
-        # Örn. AES anahtarı = sha256(msl), XOR anahtarı = md5(parola) …
+        # Hash-TÜRETİLMİŞ anahtarlar (her zaman hesaplanır; AES/OpenSSL de kullanır)
         digs = {a: hashlib.new(a, key.encode("utf-8", "replace")).hexdigest()
                 for a in ("md5", "sha1", "sha256", "sha512")}
-        for a in ("md5", "sha256"):
+        if on("xor"):
             try:
-                out.append(("XOR", f"anahtar={a}({ks}) [hex]",
-                            xor.run(text, {"key": digs[a], "key_fmt": "Hex", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
+                out.append(("XOR", f"anahtar={ks}", xor.run(text, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
             except Exception:
                 pass
-        if _HAVE:
+            for a in ("md5", "sha256"):
+                try:
+                    out.append(("XOR", f"anahtar={a}({ks}) [hex]",
+                                xor.run(text, {"key": digs[a], "key_fmt": "Hex", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
+                except Exception:
+                    pass
+        if on("aes") and _HAVE:
             aes_keys = []
             if len(key.encode("utf-8")) in (16, 24, 32):
                 aes_keys.append((f"{ks}", key, "UTF-8"))
@@ -830,7 +853,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                                 pass
         # OpenSSL enc uyumlu AES-256-CBC (Salted__ + EVP_BytesToKey) —
         # GSMG zarf kuralı: parola = sha256hex(cevap). Ayrıca ham parola=anahtar da denenir.
-        if osl is not None:
+        if on("openssl") and osl is not None:
             for pw_label, pw in ((f"sha256hex({ks})", digs["sha256"]), (ks, key)):
                 for infmt in ("Base64", "Hex"):
                     try:
@@ -906,8 +929,8 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     nxt.append((nsteps, t2))
             if truncated:
                 break
-            # anahtarlı şifreler — havuzdaki her anahtarla
-            for key in key_pool:
+            # anahtarlı şifreler — havuzdaki her anahtarla (seçiliyse)
+            for key in (key_pool if any_keyed else ()):
                 if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
                     truncated = True
                     break
