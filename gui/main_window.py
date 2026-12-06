@@ -114,7 +114,7 @@ class MainWindow(QMainWindow):
         reset_row.addWidget(self.reset_btn)
         pbl.addLayout(reset_row)
         self.params = ParamPanel()
-        self.params.changed.connect(self._maybe_live)
+        self.params.changed.connect(self._auto_run)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.params)
@@ -261,20 +261,27 @@ class MainWindow(QMainWindow):
         state = st.value("windowState")
         if state is not None:
             self.restoreState(state)           # dock (Pano) konumu/boyutu
+        # UI toggle'ları
+        self.live_chk.setChecked(st.value("live", False, type=bool))
+        self.use_global_key.setChecked(st.value("useGlobalKey", False, type=bool))
+        self.global_key.setText(st.value("globalKey", "", type=str))
+        # Girdi/çıktı metni
+        self.input.setPlainText(st.value("inputText", "", type=str))
+        self.output.setPlainText(st.value("outputText", "", type=str))
+        # Bölme oranları + son araç: pencere gösterilip son boyutuna ulaşınca uygula
+        QTimer.singleShot(0, self._restore_deferred)
+
+    def _restore_deferred(self):
+        st = self._settings()
         ms = st.value("mainSplit")
         if ms is not None:
             self.main_split.restoreState(ms)   # sol/orta bölme oranı
         ios = st.value("ioSplit")
         if ios is not None:
             self.io_split.restoreState(ios)    # girdi/parametre/çıktı bölme oranları
-        # UI toggle'ları
-        self.live_chk.setChecked(st.value("live", False, type=bool))
-        self.use_global_key.setChecked(st.value("useGlobalKey", False, type=bool))
-        self.global_key.setText(st.value("globalKey", "", type=str))
-        # Son seçili araç — olay döngüsü başlayınca seç (ağaç sinyali __init__'te yayılmaz)
         last = st.value("lastTool", "", type=str)
         if last:
-            QTimer.singleShot(0, lambda: self._select_tool_by_name(last))
+            self._select_tool_by_name(last)    # çıktı taze olarak yeniden hesaplanır
 
     def _select_tool_by_name(self, name):
         for i in range(self.tree.topLevelItemCount()):
@@ -295,6 +302,11 @@ class MainWindow(QMainWindow):
         st.setValue("useGlobalKey", self.use_global_key.isChecked())
         st.setValue("globalKey", self.global_key.text())
         st.setValue("lastTool", self.current_op.name if self.current_op else "")
+        # Girdi/çıktı metni (çok büyükse kaydetme — registry şişmesin)
+        itext = self.input.toPlainText()
+        otext = self.output.toPlainText()
+        st.setValue("inputText", itext if len(itext) <= 500_000 else "")
+        st.setValue("outputText", otext if len(otext) <= 500_000 else "")
         st.sync()
 
     def closeEvent(self, e):
@@ -308,7 +320,7 @@ class MainWindow(QMainWindow):
         if self.use_global_key.isChecked():
             self.params.set_key(self.global_key.text())
         self.statusBar().showMessage("Parametreler varsayılana döndürüldü")
-        self._maybe_live()
+        self._auto_run()
 
     def _pin_from(self, widget):
         """Seçili (yoksa tüm) metni panoya ekler."""
@@ -359,15 +371,21 @@ class MainWindow(QMainWindow):
         self.params.build(self.current_op)
         if self.use_global_key.isChecked():
             self.params.set_key(self.global_key.text())
-        self._maybe_live()
+        self._auto_run()
 
     def _apply_global_key(self):
         if self.use_global_key.isChecked() and self.params.has_key():
             self.params.set_key(self.global_key.text())
-        self._maybe_live()
+        self._auto_run()
 
     def _maybe_live(self):
+        # Girdi metni değişimi: yalnız Canlı modda yeniden çalış
         if self.live_chk.isChecked():
+            self.run_op()
+
+    def _auto_run(self):
+        # Araç seçimi / parametre değişimi: girdi varsa her zaman yeniden çalış
+        if self.current_op and self.input.toPlainText().strip():
             self.run_op()
 
     def run_op(self):
