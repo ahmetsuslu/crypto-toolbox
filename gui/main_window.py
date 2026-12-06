@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget,
@@ -206,8 +207,12 @@ class MainWindow(QMainWindow):
         in_tools.addStretch()
         self.input = QPlainTextEdit()
         self.input.setFont(mono)
+        self.in_stats = QLabel("boş")
+        self.in_stats.setStyleSheet("color:#888; font-size:11px;")
+        self.in_stats.setTextInteractionFlags(Qt.TextSelectableByMouse)
         inl.addLayout(in_tools)
         inl.addWidget(self.input)
+        inl.addWidget(self.in_stats)
 
         param_box = QGroupBox("Parametreler")
         pbl = QVBoxLayout(param_box)
@@ -259,7 +264,11 @@ class MainWindow(QMainWindow):
         outl = QVBoxLayout(out_box)
         self.output = RichOutput()
         self.output.flow_requested.connect(self._open_flow)
+        self.out_stats = QLabel("boş")
+        self.out_stats.setStyleSheet("color:#888; font-size:11px;")
+        self.out_stats.setTextInteractionFlags(Qt.TextSelectableByMouse)
         outl.addWidget(self.output)
+        outl.addWidget(self.out_stats)
 
         cv.addLayout(gk_row)
         cv.addWidget(self.op_title)
@@ -297,6 +306,11 @@ class MainWindow(QMainWindow):
 
         # Girdi değişimi (tek araç ya da reçete kaynağı)
         self.input.textChanged.connect(self._on_input_changed)
+        # Girdi/çıktı istatistikleri (karakter/harf/rakam/boşluk/satır + en sık karakter)
+        self.input.textChanged.connect(
+            lambda: self.in_stats.setText(self._text_stats(self.input.toPlainText())))
+        self.output.textChanged.connect(
+            lambda: self.out_stats.setText(self._text_stats(self.output.toPlainText())))
         self.statusBar().showMessage("Hazır")
         self._restore_window_state()
         # Normal çıkışta da kaydet (closeEvent tetiklenmese bile)
@@ -365,6 +379,28 @@ class MainWindow(QMainWindow):
                           f"<b>Kripto Araç Kutusu</b> v{APP_VERSION}<br><br>"
                           f"PySide6 tabanlı kripto/çözme araç kutusu.<br>"
                           f'<a href="{REPO_URL}">{REPO_URL}</a>')
+
+    # ------------------------------------------------- girdi/çıktı istatistikleri
+    @staticmethod
+    def _text_stats(s: str) -> str:
+        """Metin için tek satırlık özet: karakter/harf/rakam/boşluk/satır + en sık karakter."""
+        if not s:
+            return "boş"
+        n = len(s)
+        letters = sum(c.isalpha() for c in s)
+        digits = sum(c.isdigit() for c in s)
+        spaces = sum(c.isspace() for c in s)
+        lines = s.count("\n") + 1
+        # en sık görünür karakter (boşluk hariç, büyük/küçük harf duyarsız)
+        cnt = Counter(c.lower() for c in s if not c.isspace())
+        top = ""
+        if cnt:
+            ch, k = cnt.most_common(1)[0]
+            disp = {"\t": "tab"}.get(ch, ch)
+            top = f"  ·  en sık: '{disp}' ×{k}"
+        uniq = len(set(s))
+        return (f"{n} karakter  ·  {letters} harf  ·  {digits} rakam  ·  "
+                f"{spaces} boşluk  ·  {lines} satır  ·  {uniq} benzersiz{top}")
 
     # ------------------------------------------------- pencere durumu kalıcılığı
     @staticmethod
