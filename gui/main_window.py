@@ -1,6 +1,7 @@
 """Ana pencere: araç ağacı + girdi/parametre/çıktı panelleri."""
 from __future__ import annotations
 
+import json
 import re
 
 from PySide6.QtWidgets import (
@@ -399,9 +400,57 @@ class MainWindow(QMainWindow):
         ls = st.value("leftSplit")
         if ls is not None:
             self.left_split.restoreState(ls)   # ağaç/reçete bölme oranı
+        self._restore_recipe()                 # reçete ağacını geri yükle + çalıştır
         last = st.value("lastTool", "", type=str)
         if last:
             self._select_tool_by_name(last)    # çıktı taze olarak yeniden hesaplanır
+
+    # --- reçete ağacı serileştirme (kalıcılık) ---
+    def _serialize_recipe(self):
+        def ser(node):
+            return {"op": node["op"].name,
+                    "values": node["values"],
+                    "children": [ser(c) for c in node["children"]]}
+        return [ser(r) for r in self.recipe]
+
+    def _deserialize_recipe(self, data):
+        def des(d, parent):
+            op = self.registry.get(d.get("op", ""))
+            if op is None:          # araç artık yoksa bu düğümü (ve dalını) atla
+                return None
+            # Kayıtlı değerleri güncel parametre varsayılanlarıyla birleştir
+            merged = self._default_values(op)
+            for k, v in (d.get("values") or {}).items():
+                if k in merged:
+                    merged[k] = v
+            node = {"op": op, "values": merged, "input": "",
+                    "result": None, "children": [], "parent": parent}
+            for cd in d.get("children", []):
+                cn = des(cd, node)
+                if cn is not None:
+                    node["children"].append(cn)
+            return node
+        roots = []
+        for d in (data or []):
+            n = des(d, None)
+            if n is not None:
+                roots.append(n)
+        return roots
+
+    def _restore_recipe(self):
+        st = self._settings()
+        self.recipe_src = st.value("recipeSrc", "", type=str)
+        recj = st.value("recipe", "", type=str)
+        if not recj:
+            return
+        try:
+            self.recipe = self._deserialize_recipe(json.loads(recj))
+        except Exception:
+            self.recipe = []
+            return
+        if self.recipe:
+            self._rebuild_recipe_tree()
+            self._run_recipe()      # ara/nihai sonuçları taze olarak hesapla
 
     def _select_tool_by_name(self, name):
         for i in range(self.tree.topLevelItemCount()):
@@ -428,6 +477,13 @@ class MainWindow(QMainWindow):
         otext = self.output.toPlainText()
         st.setValue("inputText", itext if len(itext) <= 500_000 else "")
         st.setValue("outputText", otext if len(otext) <= 500_000 else "")
+        # Reçete ağacı (op adları + parametreler; sonuç/parent kaydedilmez, yeniden hesaplanır)
+        st.setValue("recipeSrc", self.recipe_src)
+        try:
+            recj = json.dumps(self._serialize_recipe(), ensure_ascii=False)
+        except Exception:
+            recj = ""
+        st.setValue("recipe", recj if len(recj) <= 1_000_000 else "")
         st.sync()
 
     def closeEvent(self, e):

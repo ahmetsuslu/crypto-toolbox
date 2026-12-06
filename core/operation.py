@@ -70,8 +70,10 @@ class Registry:
         for op in ops:
             self.register(op)
 
-    def get(self, name: str) -> Operation:
-        return self._ops[name]
+    def get(self, name: str):
+        """Adı verilen aracı döndürür; yoksa None (KeyError fırlatmaz).
+        Çağıranlar geçersiz/eski isimleri None kontrolüyle ele alır."""
+        return self._ops.get(name)
 
     def all(self) -> List[Operation]:
         return sorted(self._ops.values(), key=lambda o: (o.category, o.name))
