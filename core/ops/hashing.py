@@ -23,11 +23,12 @@ class HashOp(Operation):
     def params(self):
         return [Param("algo", "Algoritma", "choice", default="sha256", choices=_HASH_CHOICES),
                 Param("length", "SHAKE çıkış (bayt)", "int", default=32, minimum=1, maximum=512),
+                Param("iterations", "Tekrar (iterasyon)", "int", default=1, minimum=1, maximum=10000,
+                      help="Çıktıyı (hex metni) tekrar hashler: ör. 5 → algo(algo(algo(algo(algo(x)))))"),
                 IN]
 
-    def run(self, data, p):
-        b = to_bytes(data, p["in_fmt"])
-        algo = p["algo"]
+    @staticmethod
+    def _digest(b, algo, length):
         if algo == "crc32":
             return format(zlib.crc32(b) & 0xFFFFFFFF, "08x")
         if algo == "adler32":
@@ -35,8 +36,15 @@ class HashOp(Operation):
         h = hashlib.new(algo)
         h.update(b)
         if algo.startswith("shake"):
-            return h.hexdigest(p["length"])
+            return h.hexdigest(length)
         return h.hexdigest()
+
+    def run(self, data, p):
+        algo, length = p["algo"], p["length"]
+        out = self._digest(to_bytes(data, p["in_fmt"]), algo, length)
+        for _ in range(max(1, int(p.get("iterations", 1))) - 1):
+            out = self._digest(out.encode("ascii"), algo, length)
+        return out
 
 
 class _FixedHash(Operation):
@@ -50,10 +58,11 @@ class _FixedHash(Operation):
         self.description = f"Standart {label} özeti (anahtarsız)."
 
     def params(self):
-        return [IN]
+        return [IN,
+                Param("iterations", "Tekrar (iterasyon)", "int", default=1, minimum=1, maximum=10000,
+                      help="Çıktıyı (hex metni) tekrar hashler: ör. 5 → sha256(sha256(sha256(sha256(sha256(x)))))")]
 
-    def run(self, data, p):
-        b = to_bytes(data, p["in_fmt"])
+    def _digest(self, b: bytes) -> str:
         if self.algo == "crc32":
             return format(zlib.crc32(b) & 0xFFFFFFFF, "08x")
         if self.algo == "adler32":
@@ -63,6 +72,12 @@ class _FixedHash(Operation):
         if self.algo.startswith("shake"):
             return h.hexdigest(self.shake_len or 32)
         return h.hexdigest()
+
+    def run(self, data, p):
+        out = self._digest(to_bytes(data, p["in_fmt"]))
+        for _ in range(max(1, int(p.get("iterations", 1))) - 1):
+            out = self._digest(out.encode("ascii"))
+        return out
 
 
 # Listede kendi başına görünecek standart algoritmalar

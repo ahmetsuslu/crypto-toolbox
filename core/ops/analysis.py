@@ -341,9 +341,10 @@ class AutoAnalyzeOp(Operation):
                    "Base64 → Hex → metin) deneyip en anlamlı sonuçları sıralar.")
 
     def params(self):
-        return [Param("depth", "Zincir derinliği", "choice", default="2 adım",
-                      choices=["1 adım", "2 adım"],
-                      help="2 adım: her 1. katman sonucunu tekrar tüm çözücülerle dener."),
+        return [Param("depth", "Zincir derinliği (1–5)", "int", default=2,
+                      minimum=1, maximum=5,
+                      help="Her katmanda tüm çözücüler yeniden denenir; aynı algoritma "
+                           "arka arkaya tekrar kullanılabilir (ör. base64→base64→base64)."),
                 Param("intensive", "Caesar/ROT/Atbash da dene", "bool", default=True),
                 Param("brute", "Tam brute-force (tüm algoritma + parametreler)", "bool", default=True,
                       help="Affine/Rail/Scytale tüm parametrelerle; anahtar verilmişse Bifid "
@@ -421,28 +422,44 @@ class AutoAnalyzeOp(Operation):
         decoders = DECODERS if p["intensive"] else [
             d for d in DECODERS if d[0] not in SHIFTS]
 
-        # 1. katman: her çözücüyü girdiye uygula
-        layer1 = []
+        # Çok katmanlı zincir araması (derinlik 1–5). Aynı algoritma arka arkaya
+        # tekrar kullanılabilir; görülen metinler bir daha genişletilmez (döngü önleme).
+        depth = max(1, min(5, int(p["depth"])))
+        seen = {s}
+
+        # 1. katman
+        frontier = []
         for name, fn in decoders:
             t = _try_text(lambda fn=fn: fn(s))
-            if t is None or t == s or _printable_ratio(t) < 0.6:
+            if t is None or t in seen or _printable_ratio(t) < 0.6:
                 continue
-            layer1.append((name, t))
+            seen.add(t)
+            frontier.append((name, t))
             record(name, t, is_shift=(name in SHIFTS))
         if "%" in s:
-            record("URL decode", _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace")) or "")
+            t = _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace"))
+            if t and t not in seen:
+                seen.add(t)
+                record("URL decode", t)
 
-        # 2. katman: 1. katmanın en 'temiz' sonuçlarını tekrar tüm çözücülerle dene
-        if p["depth"].startswith("2"):
-            expand = sorted(layer1, key=lambda x: _printable_ratio(x[1]), reverse=True)[:12]
-            for name1, t1 in expand:
-                if len(t1) < 2:
+        # 2..depth katmanları
+        for _level in range(2, depth + 1):
+            if not frontier:
+                break
+            expand = sorted(frontier, key=lambda x: _printable_ratio(x[1]), reverse=True)[:10]
+            nxt = []
+            for label, text in expand:
+                if len(text) < 2:
                     continue
                 for name2, fn in decoders:
-                    t2 = _try_text(lambda fn=fn, t1=t1: fn(t1))
-                    if t2 is None or t2 == t1 or t2 == s or _printable_ratio(t2) < 0.6:
+                    t2 = _try_text(lambda fn=fn, text=text: fn(text))
+                    if t2 is None or t2 in seen or _printable_ratio(t2) < 0.6:
                         continue
-                    record(f"{name1} → {name2}", t2, is_shift=(name2 in SHIFTS))
+                    seen.add(t2)
+                    lbl = f"{label} → {name2}"
+                    record(lbl, t2, is_shift=(name2 in SHIFTS))
+                    nxt.append((lbl, t2))
+            frontier = nxt
 
         # ---- tam brute-force: parametrik + anahtarlı algoritmalar ----
         key = (p.get("key") or "").strip()
