@@ -670,7 +670,8 @@ def _pv70(t):
     return t if len(t) <= 70 else t[:70] + "…"
 
 
-def unified_brute(s, base_keys, depth=4, time_budget=45.0, max_nodes=600000, emit=None):
+def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
+                  emit=None, should_stop=None):
     """Gerçek genişlik-önce brute-force.
 
     Her turda girdinin TÜM algoritmalardan (kodlama çözücüleri + her anahtarla
@@ -781,7 +782,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=45.0, max_nodes=600000, emi
             root = (not steps)
             # kodlama çözücüleri
             for name, fn in DECODERS:
-                if nodes >= max_nodes or (_time.monotonic() - t0) > time_budget:
+                if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
                     truncated = True
                     break
                 nodes += 1
@@ -804,7 +805,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=45.0, max_nodes=600000, emi
                 break
             # anahtarlı şifreler — havuzdaki her anahtarla
             for key in key_pool:
-                if nodes >= max_nodes or (_time.monotonic() - t0) > time_budget:
+                if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
                     truncated = True
                     break
                 for nm, params, r in keyed_results(text, key):
@@ -841,10 +842,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=45.0, max_nodes=600000, emi
     ranked = sorted([(sc, steps) for _t, (steps, sc) in best.items()],
                     key=lambda x: x[0], reverse=True)
     profile = [f"Uzunluk: {len(s)} karakter",
-               f"Taranan düğüm: {nodes}" + (" · bütçe doldu" if truncated else ""),
+               f"Taranan düğüm: {nodes}" + (" · bellek sınırı" if truncated else ""),
                f"Anahtar havuzu (son): {len(key_pool)}"]
     if truncated:
-        _e(f"⚠ Bütçe doldu ({nodes} düğüm) — tüm safhalar tamamlanamadı.")
+        _e(f"⚠ Bellek güvenlik sınırına ulaşıldı ({nodes} düğüm) — Durdur'a basıp sonuçlara bakın ya da derinliği düşürün.")
     return {"profile": profile, "ranked": ranked, "brute": [], "sweep": sweep,
             "input": s, "depth": depth, "keys": list(key_set),
             "nodes": nodes, "truncated": truncated}

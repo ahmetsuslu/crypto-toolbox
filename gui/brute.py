@@ -8,6 +8,8 @@ arama bütçesini etkilemez.
 """
 from __future__ import annotations
 
+import time as _time
+
 from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
@@ -17,10 +19,6 @@ from PySide6.QtWidgets import (
 
 from .rich_output import RichOutput
 from .flow import FlowDialog
-
-
-class _Cancelled(Exception):
-    pass
 
 
 class BruteWorker(QThread):
@@ -37,24 +35,18 @@ class BruteWorker(QThread):
 
     def run(self):
         from core.ops.analysis import unified_brute
-
-        def emit(m):
-            if self.isInterruptionRequested():
-                raise _Cancelled()
-            self.log.emit(m)
-
         try:
-            res = unified_brute(self.text, self.keys, depth=self.depth, emit=emit)
-        except _Cancelled:
-            self.log.emit("⏹ İptal edildi.")
-            res = {"profile": [], "ranked": [], "brute": [], "sweep": [],
-                   "input": self.text, "depth": self.depth, "keys": self.keys}
+            res = unified_brute(self.text, self.keys, depth=self.depth,
+                                emit=self.log.emit,
+                                should_stop=self.isInterruptionRequested)
         except Exception as ex:
             self.log.emit(f"(hata: {ex})")
             res = {"profile": [], "ranked": [], "brute": [], "sweep": [],
                    "input": self.text, "depth": self.depth, "keys": self.keys}
         self.log.emit("")
-        self.log.emit(f"✔ Tamamlandı — {len(res.get('ranked', []))} olası çözüm.")
+        stopped = self.isInterruptionRequested()
+        self.log.emit(("⏹ Durduruldu — " if stopped else "✔ Tamamlandı — ")
+                      + f"{len(res.get('ranked', []))} olası çözüm (o ana kadar).")
         self.done.emit(res)
 
 
@@ -96,10 +88,14 @@ class BruteForceDialog(QDialog):
         split.setStretchFactor(1, 2)
 
         btns = QHBoxLayout()
+        self.stop_btn = QPushButton("⏹ Durdur")
+        self.stop_btn.setToolTip("Aramayı durdurur; o ana kadar bulunanlar gösterilir")
         self.copy_btn = QPushButton("Sonuçları kopyala")
         self.close_btn = QPushButton("Kapat")
+        self.stop_btn.clicked.connect(self._stop)
         self.copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.output.toPlainText()))
         self.close_btn.clicked.connect(self.close)
+        btns.addWidget(self.stop_btn)
         btns.addStretch()
         btns.addWidget(self.copy_btn)
         btns.addWidget(self.close_btn)
@@ -112,10 +108,15 @@ class BruteForceDialog(QDialog):
         # Canlı döküm kuyruğu + ekrana yavaş akış
         self._logq = []
         self._result = None
+        self._t0 = _time.monotonic()
         self._flush = QTimer(self)
         self._flush.setInterval(16)   # ~60 Hz tik
         self._flush.timeout.connect(self._drain)
         self._flush.start()
+        self._clock = QTimer(self)
+        self._clock.setInterval(500)
+        self._clock.timeout.connect(self._tick)
+        self._clock.start()
 
         self.worker = BruteWorker(op, text, keys, depth, self)
         self.worker.progress.connect(self._on_progress)
@@ -133,13 +134,28 @@ class BruteForceDialog(QDialog):
         elif self._result is not None:
             # döküm bitti, sonuçları göster
             self._flush.stop()
+            self._clock.stop()
+            self.stop_btn.setEnabled(False)
             r = self._result
             self.output.set_brute_results(r, self.filter.text())
             self.bar.setRange(0, 1)
             self.bar.setValue(1)   # animasyon dursun, tamamlandı
             self.status.setText(
                 f"Bitti · {len(r['ranked'])} olası çözüm · anahtar havuzu {len(r['keys'])} · "
-                f"{r['depth']} safha" + (" · bütçe doldu" if r.get('truncated') else ""))
+                f"{r['depth']} safha" + (" · erken durdu (bellek sınırı/Durdur)" if r.get('truncated') else " · tam tarandı"))
+
+    def _tick(self):
+        if self._result is None:
+            el = int(_time.monotonic() - self._t0)
+            self.status.setText(f"Çalışıyor — {el} sn · canlı döküm akıyor…  (Durdur ile kesebilirsiniz)")
+        else:
+            self._clock.stop()
+
+    def _stop(self):
+        if self.worker.isRunning():
+            self.worker.requestInterruption()
+            self.status.setText("Durduruluyor… (o ana kadar bulunanlar gösterilecek)")
+            self.stop_btn.setEnabled(False)
 
     def _apply_filter(self):
         if self._result is not None and not self._flush.isActive():
@@ -157,6 +173,7 @@ class BruteForceDialog(QDialog):
 
     def closeEvent(self, e):
         self._flush.stop()
+        self._clock.stop()
         if self.worker.isRunning():
             self.worker.requestInterruption()
             self.worker.wait(3000)
