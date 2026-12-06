@@ -850,7 +850,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 _e(f"   ✓ [{chain}]  →  {_pv70(text)}")
 
     def is_keyish(t):
-        return 2 <= len(t) <= 64 and _printable_ratio(t) >= 0.9
+        # Çalışan-anahtarlar (ör. 91 karakterlik DBBI/matrixsumlist Beaufort anahtarı)
+        # metin boyunda olabilir; sınırı geniş tutuyoruz.
+        return 2 <= len(t) <= 512 and _printable_ratio(t) >= 0.9
 
     key_set = set(k for k in base_keys if k.strip())
     key_pool = [k for k in base_keys if k.strip()]
