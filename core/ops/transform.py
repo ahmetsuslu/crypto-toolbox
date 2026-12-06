@@ -335,5 +335,119 @@ class RadixOp(Operation):
         return " ".join(parts)
 
 
+def _bits_from(s, zero, one):
+    """İki sembolü 0/1'e eşler; eşleşmeyen karakterleri (boşluk vb.) atar."""
+    m = {zero: "0", one: "1"}
+    return "".join(m[c] for c in s if c in m)
+
+
+def _bits_to_text(bits, bpg, lsb, reverse_all, encoding, pad):
+    """Bit dizisini metne çevirir (bkz. BinaryToTextOp parametreleri)."""
+    if reverse_all:
+        bits = bits[::-1]
+    r = len(bits) % bpg
+    if r:
+        if pad == "left0":
+            bits = "0" * (bpg - r) + bits
+        elif pad == "right0":
+            bits = bits + "0" * (bpg - r)
+        else:  # drop
+            bits = bits[:len(bits) - r]
+    if not bits:
+        return ""
+    vals = []
+    for i in range(0, len(bits), bpg):
+        chunk = bits[i:i + bpg]
+        if lsb:
+            chunk = chunk[::-1]
+        vals.append(int(chunk, 2))
+    if all(v < 256 for v in vals):
+        try:
+            return bytes(vals).decode(encoding, errors="replace")
+        except Exception:
+            pass
+    return "".join(chr(v) for v in vals)      # bpg>8 ya da decode hatası: kod noktası
+
+
+class BinaryToTextOp(Operation):
+    name = "İkili dizi → metin (çok yönlü)"
+    category = "Dönüşüm"
+    description = ("İki sembollü diziyi (0/1, a/b…) metne çevirir. Manuel: sembol eşleme, "
+                   "grup bit sayısı (5/6/7/8), bit sırası (MSB/LSB), tüm-biti-ters, kodlama, "
+                   "dolgu. Otomatik: tüm makul ayarları deneyip okunabilirliğe göre sıralar.")
+
+    _PAD = {"At (drop)": "drop", "Sola 0 ekle": "left0", "Sağa 0 ekle": "right0"}
+
+    def params(self):
+        return [
+            Param("mode", "Mod", "choice", default="Otomatik tespit",
+                  choices=["Otomatik tespit", "Manuel"]),
+            Param("zero", "0 sembolü (boş = oto)", "text", default=""),
+            Param("one", "1 sembolü (boş = oto)", "text", default=""),
+            Param("bits", "Grup bit sayısı", "int", default=8, minimum=1, maximum=32),
+            Param("order", "Grup içi bit sırası", "choice", default="MSB (normal)",
+                  choices=["MSB (normal)", "LSB (grup ters)"]),
+            Param("reverse_all", "Önce tüm biti ters çevir", "bool", default=False),
+            Param("encoding", "Kodlama", "choice", default="ascii",
+                  choices=["ascii", "latin-1", "utf-8"]),
+            Param("pad", "Eksik grup", "choice", default="At (drop)",
+                  choices=["At (drop)", "Sola 0 ekle", "Sağa 0 ekle"]),
+        ]
+
+    def run(self, data, p):
+        s = re.sub(r"\s+", "", data)
+        if not s:
+            return ""
+        distinct = sorted(set(s))
+        if p["mode"].startswith("Otomatik"):
+            if len(distinct) != 2:
+                return (f"[HATA] İkili dizi tam 2 farklı karakter içermeli; "
+                        f"bulunan {len(distinct)}: {''.join(distinct)[:30]}")
+            return self._auto(s, distinct)
+        # Manuel
+        zero = (p["zero"] or "")[:1]
+        one = (p["one"] or "")[:1]
+        if not zero or not one:
+            if len(distinct) != 2:
+                return ("[HATA] Sembol belirtilmedi ve dizi tam 2 farklı karakter içermiyor "
+                        f"(bulunan {len(distinct)}). 0/1 sembollerini elle girin.")
+            a, b = distinct
+            zero = zero or a
+            one = one or (b if b != zero else a)
+        bpg = max(1, int(p["bits"]))
+        lsb = str(p["order"]).startswith("LSB")
+        pad = self._PAD.get(p["pad"], "drop")
+        bits = _bits_from(s, zero, one)
+        if not bits:
+            return "[HATA] Girdi verilen 0/1 sembolleriyle eşleşmiyor"
+        return _bits_to_text(bits, bpg, lsb, bool(p["reverse_all"]), p["encoding"], pad)
+
+    def _auto(self, s, distinct):
+        from .analysis import _english_score, _printable_ratio
+        a, b = distinct
+        cands = []
+        for zero, one in ((a, b), (b, a)):
+            bits0 = _bits_from(s, zero, one)
+            for bpg in (8, 7, 5):
+                for lsb in (False, True):
+                    for rev in (False, True):
+                        txt = _bits_to_text(bits0, bpg, lsb, rev, "ascii", "drop")
+                        if not txt:
+                            continue
+                        sc = _printable_ratio(txt) * 0.4 + _english_score(txt) * 0.6
+                        cands.append((sc, zero, one, bpg, lsb, rev, txt))
+        if not cands:
+            return "[HATA] Çözülebilir aday üretilemedi"
+        cands.sort(key=lambda t: t[0], reverse=True)
+        lines = [f"# Otomatik ikili→metin · {len(s)} hane · semboller: '{a}' / '{b}'",
+                 "# (skora göre en olası ayarlar; manuel modda bu ayarları girebilirsin)", ""]
+        for sc, zero, one, bpg, lsb, rev, txt in cands[:10]:
+            order = "LSB" if lsb else "MSB"
+            tag = f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order}" + (" · ters-bit" if rev else "")
+            disp = (txt if len(txt) <= 90 else txt[:90] + "…").replace("\n", "⏎")
+            lines.append(f"[{sc:.2f}] {tag}\n        {disp}")
+        return "\n".join(lines)
+
+
 OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp(),
-              SpiralOp(), RadixOp()]
+              SpiralOp(), RadixOp(), BinaryToTextOp()]
