@@ -168,25 +168,46 @@ class ABBinaryOp(Operation):
         return "".join(out)
 
 
-def _spiral_coords(rows, cols):
-    """Saat yönünde, sol-üstten başlayan spiral sıra: (satır, sütun) listesi."""
+def _spiral_coords(rows, cols, clockwise=True):
+    """Sol-üstten başlayan spiral sıra: (satır, sütun) listesi.
+
+    clockwise=True  → saat yönü (⟳): önce üst satır sağa.
+    clockwise=False → saat tersi (⟲): önce sol sütun aşağı.
+    """
     top, left, bottom, right = 0, 0, rows - 1, cols - 1
     coords = []
-    while top <= bottom and left <= right:
-        for c in range(left, right + 1):
-            coords.append((top, c))
-        top += 1
-        for r in range(top, bottom + 1):
-            coords.append((r, right))
-        right -= 1
-        if top <= bottom:
-            for c in range(right, left - 1, -1):
-                coords.append((bottom, c))
-            bottom -= 1
-        if left <= right:
-            for r in range(bottom, top - 1, -1):
+    if clockwise:
+        while top <= bottom and left <= right:
+            for c in range(left, right + 1):
+                coords.append((top, c))
+            top += 1
+            for r in range(top, bottom + 1):
+                coords.append((r, right))
+            right -= 1
+            if top <= bottom:
+                for c in range(right, left - 1, -1):
+                    coords.append((bottom, c))
+                bottom -= 1
+            if left <= right:
+                for r in range(bottom, top - 1, -1):
+                    coords.append((r, left))
+                left += 1
+    else:
+        while top <= bottom and left <= right:
+            for r in range(top, bottom + 1):
                 coords.append((r, left))
             left += 1
+            for c in range(left, right + 1):
+                coords.append((bottom, c))
+            bottom -= 1
+            if left <= right:
+                for r in range(bottom, top - 1, -1):
+                    coords.append((r, right))
+                right -= 1
+            if top <= bottom:
+                for c in range(right, left - 1, -1):
+                    coords.append((top, c))
+                top += 1
     return coords
 
 
@@ -199,6 +220,8 @@ class SpiralOp(Operation):
     def params(self):
         return [Param("direction", "Yön", "choice", default="Decode",
                       choices=["Encode", "Decode"]),
+                Param("spin", "Spiral yönü", "choice", default="Saat yönü (⟳)",
+                      choices=["Saat yönü (⟳)", "Saat tersi (⟲)"]),
                 Param("cols", "Sütun sayısı (0 = karekök)", "int", default=0, minimum=0, maximum=1000),
                 Param("pad", "Dolgu karakteri", "text", default="")]
 
@@ -213,7 +236,8 @@ class SpiralOp(Operation):
         pad = (p["pad"] or "")[:1]
         if pad:
             text = text + pad * (rows * cols - n)
-        coords = _spiral_coords(rows, cols)
+        clockwise = not str(p.get("spin", "")).startswith("Saat tersi")
+        coords = _spiral_coords(rows, cols, clockwise)
         m = len(text)
         # Dolu hücreler = satır-majör ilk m konum (son satır eksik olabilir)
         filled_spiral = [(r, c) for (r, c) in coords if r * cols + c < m]

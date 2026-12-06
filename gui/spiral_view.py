@@ -2,9 +2,10 @@
 
 Metnin ızgaraya satır-satır yerleşimini bir tabloda gösterir ve spiral okuma
 yolunu renk gradyanıyla (koyu = ilk okunan, açık = son okunan) işaretler.
+Üstteki seçiciyle saat yönü (⟳) ve saat tersi (⟲) görünümü arasında geçilir.
 Altta iki okunuş da düz metin olarak görünür:
   • Satır-majör (ızgaraya yazıldığı gibi)
-  • Spiral sıra (saat yönü, sol-üstten)
+  • Spiral sıra (seçili yöne göre)
 Encode: satır-majör = girdi, spiral = çıktı.  Decode: tam tersi.
 """
 from __future__ import annotations
@@ -15,43 +16,46 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QColor, QBrush
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
-    QPlainTextEdit, QPushButton, QApplication, QHeaderView, QGroupBox,
+    QPlainTextEdit, QPushButton, QApplication, QHeaderView, QGroupBox, QComboBox,
 )
 
 from core.ops.transform import _spiral_coords
+
+_CW = "Saat yönü (⟳)"
+_CCW = "Saat tersi (⟲)"
 
 
 class SpiralView(QDialog):
     def __init__(self, text, values, parent=None):
         super().__init__(parent)
         self.setWindowTitle("🌀 Spiral görünüm")
-        self.resize(760, 760)
+        self.resize(760, 800)
+        self._text = text
+        self._direction = values.get("direction", "Decode")
+
         mono = QFont("Consolas"); mono.setStyleHint(QFont.Monospace)
-
-        direction = values.get("direction", "Decode")
         n = len(text)
-        cols = int(values.get("cols", 0) or 0) or max(1, int(round(math.sqrt(n)))) if n else 1
-        rows = (-(-n // cols)) if n else 0
+        self._cols = int(values.get("cols", 0) or 0) or (max(1, int(round(math.sqrt(n)))) if n else 1)
+        self._rows = (-(-n // self._cols)) if n else 0
         pad = (values.get("pad") or "")[:1]
-        full = text + (pad * (rows * cols - n) if pad else "")
-        m = len(full)
-
-        coords = _spiral_coords(rows, cols) if rows and cols else []
-        filled_spiral = [(r, c) for (r, c) in coords if r * cols + c < m]
-        spiral_order = {rc: i for i, rc in enumerate(filled_spiral)}
-        total = max(1, len(filled_spiral))
-
-        rowmajor_text = full[:m]
-        spiral_text = "".join(full[r * cols + c] for r, c in filled_spiral)
+        self._full = text + (pad * (self._rows * self._cols - n) if pad else "")
+        self._pad_n = len(self._full) - n
 
         v = QVBoxLayout(self)
 
-        info = QLabel(
-            f"<b>{rows}×{cols} ızgara</b> · {n} karakter"
-            + (f" · '{pad}' ile {m - n} dolgu" if pad and m > n else "")
-            + f" · yön: <b>{direction}</b>")
-        info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        v.addWidget(info)
+        top = QHBoxLayout()
+        self.info = QLabel()
+        self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        top.addWidget(self.info, 1)
+        top.addWidget(QLabel("Yön:"))
+        self.spin_pick = QComboBox()
+        self.spin_pick.addItems([_CW, _CCW])
+        # aracın mevcut yönünü varsayılan seç
+        if str(values.get("spin", "")).startswith("Saat tersi"):
+            self.spin_pick.setCurrentText(_CCW)
+        self.spin_pick.currentTextChanged.connect(self._render)
+        top.addWidget(self.spin_pick)
+        v.addLayout(top)
 
         legend = QLabel("Renk = spiral okuma sırası: "
                         "<span style='background:#c0392b;color:#fff'>&nbsp;ilk&nbsp;</span> → "
@@ -60,12 +64,55 @@ class SpiralView(QDialog):
                         " &nbsp;(hücre ipucunda sıra no)")
         v.addWidget(legend)
 
-        # --- ızgara tablosu ---
-        self.table = QTableWidget(rows, cols)
-        self.table.horizontalHeader().setVisible(True)
-        self.table.verticalHeader().setVisible(True)
+        self.table = QTableWidget(self._rows, self._cols)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.NoSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        v.addWidget(self.table, 1)
+
+        reads = QHBoxLayout()
+        self.rm_box = QGroupBox()
+        rml = QVBoxLayout(self.rm_box)
+        self.rm = QPlainTextEdit(); self.rm.setReadOnly(True); self.rm.setFont(mono)
+        self.rm.setFixedHeight(90); rml.addWidget(self.rm)
+        self.sp_box = QGroupBox()
+        spl = QVBoxLayout(self.sp_box)
+        self.sp = QPlainTextEdit(); self.sp.setReadOnly(True); self.sp.setFont(mono)
+        self.sp.setFixedHeight(90); spl.addWidget(self.sp)
+        reads.addWidget(self.rm_box); reads.addWidget(self.sp_box)
+        v.addLayout(reads)
+
+        btns = QHBoxLayout()
+        cp_rm = QPushButton("Satır-majörü kopyala")
+        cp_rm.clicked.connect(lambda: QApplication.clipboard().setText(self.rm.toPlainText()))
+        cp_sp = QPushButton("Spirali kopyala")
+        cp_sp.clicked.connect(lambda: QApplication.clipboard().setText(self.sp.toPlainText()))
+        close = QPushButton("Kapat"); close.clicked.connect(self.accept)
+        btns.addWidget(cp_rm); btns.addWidget(cp_sp); btns.addStretch(); btns.addWidget(close)
+        v.addLayout(btns)
+
+        self._render(self.spin_pick.currentText())
+
+    def _render(self, spin):
+        clockwise = not str(spin).startswith("Saat tersi")
+        rows, cols, full = self._rows, self._cols, self._full
+        m = len(full)
+        n = len(self._text)
+
+        coords = _spiral_coords(rows, cols, clockwise) if rows and cols else []
+        filled_spiral = [(r, c) for (r, c) in coords if r * cols + c < m]
+        spiral_order = {rc: i for i, rc in enumerate(filled_spiral)}
+        total = max(1, len(filled_spiral))
+
+        rowmajor_text = full[:m]
+        spiral_text = "".join(full[r * cols + c] for r, c in filled_spiral)
+
+        self.info.setText(
+            f"<b>{rows}×{cols} ızgara</b> · {n} karakter"
+            + (f" · {self._pad_n} dolgu" if self._pad_n else "")
+            + f" · yön: <b>{self._direction}</b>")
+
         gf = QFont("Consolas"); gf.setStyleHint(QFont.Monospace); gf.setPointSize(gf.pointSize() + 2)
         for r in range(rows):
             for c in range(cols):
@@ -78,48 +125,23 @@ class SpiralView(QDialog):
                     disp = {" ": "␣", "\n": "⏎", "\t": "⇥"}.get(ch, ch)
                     it.setText(disp)
                     si = spiral_order.get((r, c))
-                    # spiral sırasına göre kırmızı→gri→mavi gradyan
                     t = (si / (total - 1)) if total > 1 and si is not None else 0.0
-                    hue = (0.0 + t * 0.62)          # 0=kırmızı … 0.62≈mavi
-                    col = QColor.fromHsvF(hue, 0.45, 1.0)
-                    it.setBackground(QBrush(col))
+                    it.setBackground(QBrush(QColor.fromHsvF(0.0 + t * 0.62, 0.45, 1.0)))
                     it.setForeground(QBrush(QColor("#111")))
                     it.setToolTip(f"satır {r}, sütun {c}\nsatır-majör #{idx}\nspiral okuma #{si}")
                 else:
                     it.setBackground(QBrush(QColor("#f4f4f4")))
                     it.setToolTip(f"satır {r}, sütun {c} (boş)")
                 self.table.setItem(r, c, it)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         for c in range(cols):
             self.table.setColumnWidth(c, 30)
         for r in range(rows):
             self.table.setRowHeight(r, 28)
-        v.addWidget(self.table, 1)
 
-        # --- iki okunuş ---
-        reads = QHBoxLayout()
-        rm_box = QGroupBox("Satır-majör (ızgaraya yazıldığı gibi)"
-                           + (" — ENCODE girdisi" if direction == "Encode" else " — DECODE çıktısı"))
-        rml = QVBoxLayout(rm_box)
-        self.rm = QPlainTextEdit(rowmajor_text); self.rm.setReadOnly(True); self.rm.setFont(mono)
-        self.rm.setFixedHeight(90)
-        rml.addWidget(self.rm)
-        sp_box = QGroupBox("Spiral sıra (saat yönü, sol-üstten)"
-                           + (" — ENCODE çıktısı" if direction == "Encode" else " — DECODE girdisi"))
-        spl = QVBoxLayout(sp_box)
-        self.sp = QPlainTextEdit(spiral_text); self.sp.setReadOnly(True); self.sp.setFont(mono)
-        self.sp.setFixedHeight(90)
-        spl.addWidget(self.sp)
-        reads.addWidget(rm_box); reads.addWidget(sp_box)
-        v.addLayout(reads)
-
-        # --- butonlar ---
-        btns = QHBoxLayout()
-        cp_rm = QPushButton("Satır-majörü kopyala")
-        cp_rm.clicked.connect(lambda: QApplication.clipboard().setText(rowmajor_text))
-        cp_sp = QPushButton("Spirali kopyala")
-        cp_sp.clicked.connect(lambda: QApplication.clipboard().setText(spiral_text))
-        close = QPushButton("Kapat"); close.clicked.connect(self.accept)
-        btns.addWidget(cp_rm); btns.addWidget(cp_sp); btns.addStretch(); btns.addWidget(close)
-        v.addLayout(btns)
+        enc = (self._direction == "Encode")
+        self.rm_box.setTitle("Satır-majör (ızgaraya yazıldığı gibi)"
+                             + (" — ENCODE girdisi" if enc else " — DECODE çıktısı"))
+        self.sp_box.setTitle(f"Spiral sıra ({spin})"
+                             + (" — ENCODE çıktısı" if enc else " — DECODE girdisi"))
+        self.rm.setPlainText(rowmajor_text)
+        self.sp.setPlainText(spiral_text)
