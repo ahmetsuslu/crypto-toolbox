@@ -341,6 +341,30 @@ def _bits_from(s, zero, one):
     return "".join(m[c] for c in s if c in m)
 
 
+def _grid_bits(data, zero, one, transpose):
+    """Matris/satır yapısını koruyarak bit dizisi üretir.
+
+    transpose=False → satır-majör (düz; girdideki okuma sırası).
+    transpose=True  → sütun-majör (matrisi transpoze ederek sütun-sütun okur).
+    Satırlar eşit uzunlukta olmak zorunda değil (ragged güvenli).
+    """
+    m = {zero: "0", one: "1"}
+    rows = []
+    for line in data.splitlines():
+        row = [m[c] for c in line if c in m]
+        if row:
+            rows.append(row)
+    if not transpose:
+        return "".join("".join(r) for r in rows)
+    maxc = max((len(r) for r in rows), default=0)
+    out = []
+    for c in range(maxc):
+        for r in rows:
+            if c < len(r):
+                out.append(r[c])
+    return "".join(out)
+
+
 def _bits_to_text(bits, bpg, lsb, reverse_all, encoding, pad):
     """Bit dizisini metne çevirir (bkz. BinaryToTextOp parametreleri)."""
     if reverse_all:
@@ -388,6 +412,8 @@ class BinaryToTextOp(Operation):
             Param("order", "Grup içi bit sırası", "choice", default="MSB (normal)",
                   choices=["MSB (normal)", "LSB (grup ters)"]),
             Param("reverse_all", "Önce tüm biti ters çevir", "bool", default=False),
+            Param("matrix", "Matris okuma", "choice", default="Satır-majör (düz)",
+                  choices=["Satır-majör (düz)", "Sütun-majör (transpoze)"]),
             Param("encoding", "Kodlama", "choice", default="ascii",
                   choices=["ascii", "latin-1", "utf-8"]),
             Param("pad", "Eksik grup", "choice", default="At (drop)",
@@ -399,11 +425,12 @@ class BinaryToTextOp(Operation):
         if not s:
             return ""
         distinct = sorted(set(s))
+        multiline = len(data.strip().splitlines()) > 1
         if p["mode"].startswith("Otomatik"):
             if len(distinct) != 2:
                 return (f"[HATA] İkili dizi tam 2 farklı karakter içermeli; "
                         f"bulunan {len(distinct)}: {''.join(distinct)[:30]}")
-            return self._auto(s, distinct)
+            return self._auto(data, s, distinct, multiline)
         # Manuel
         zero = (p["zero"] or "")[:1]
         one = (p["one"] or "")[:1]
@@ -417,33 +444,40 @@ class BinaryToTextOp(Operation):
         bpg = max(1, int(p["bits"]))
         lsb = str(p["order"]).startswith("LSB")
         pad = self._PAD.get(p["pad"], "drop")
-        bits = _bits_from(s, zero, one)
+        transpose = str(p.get("matrix", "")).startswith("Sütun")
+        bits = _grid_bits(data, zero, one, transpose)
         if not bits:
             return "[HATA] Girdi verilen 0/1 sembolleriyle eşleşmiyor"
         return _bits_to_text(bits, bpg, lsb, bool(p["reverse_all"]), p["encoding"], pad)
 
-    def _auto(self, s, distinct):
+    def _auto(self, data, s, distinct, multiline):
         from .analysis import _english_score, _printable_ratio
         a, b = distinct
+        transposes = (False, True) if multiline else (False,)
         cands = []
         for zero, one in ((a, b), (b, a)):
-            bits0 = _bits_from(s, zero, one)
-            for bpg in (8, 7, 5):
-                for lsb in (False, True):
-                    for rev in (False, True):
-                        txt = _bits_to_text(bits0, bpg, lsb, rev, "ascii", "drop")
-                        if not txt:
-                            continue
-                        sc = _printable_ratio(txt) * 0.4 + _english_score(txt) * 0.6
-                        cands.append((sc, zero, one, bpg, lsb, rev, txt))
+            for tr in transposes:
+                bits0 = _grid_bits(data, zero, one, tr)
+                for bpg in (8, 7, 5):
+                    for lsb in (False, True):
+                        for rev in (False, True):
+                            txt = _bits_to_text(bits0, bpg, lsb, rev, "ascii", "drop")
+                            if not txt:
+                                continue
+                            sc = _printable_ratio(txt) * 0.4 + _english_score(txt) * 0.6
+                            cands.append((sc, zero, one, tr, bpg, lsb, rev, txt))
         if not cands:
             return "[HATA] Çözülebilir aday üretilemedi"
         cands.sort(key=lambda t: t[0], reverse=True)
-        lines = [f"# Otomatik ikili→metin · {len(s)} hane · semboller: '{a}' / '{b}'",
-                 "# (skora göre en olası ayarlar; manuel modda bu ayarları girebilirsin)", ""]
-        for sc, zero, one, bpg, lsb, rev, txt in cands[:10]:
+        head = f"# Otomatik ikili→metin · {len(s)} hane · semboller: '{a}' / '{b}'"
+        if multiline:
+            head += " · matris (satır+sütun denendi)"
+        lines = [head, "# (skora göre en olası ayarlar; manuel modda bu ayarları girebilirsin)", ""]
+        for sc, zero, one, tr, bpg, lsb, rev, txt in cands[:10]:
             order = "LSB" if lsb else "MSB"
-            tag = f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order}" + (" · ters-bit" if rev else "")
+            tag = (f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order}"
+                   + (" · sütun-majör" if tr else "")
+                   + (" · ters-bit" if rev else ""))
             disp = (txt if len(txt) <= 90 else txt[:90] + "…").replace("\n", "⏎")
             lines.append(f"[{sc:.2f}] {tag}\n        {disp}")
         return "\n".join(lines)
