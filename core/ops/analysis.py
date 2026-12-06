@@ -344,9 +344,9 @@ def _dparams(name):
     return _DECODER_PARAMS.get(name, "—")
 
 
-def _short(t, n=120):
-    t = t.replace("\n", "⏎")
-    return t if len(t) <= n else t[:n] + "…"
+def _short(t, n=None):
+    # Kısaltma YOK — yalnız satır sonlarını görünür kıl (çıktı asla budanmaz)
+    return t.replace("\n", "⏎")
 
 
 class AutoAnalyzeOp(Operation):

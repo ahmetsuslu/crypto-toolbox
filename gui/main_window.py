@@ -18,6 +18,7 @@ from .param_panel import ParamPanel
 from .pinboard import PinboardPanel
 from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
+from .brute import BruteForceDialog
 
 
 class MainWindow(QMainWindow):
@@ -126,6 +127,11 @@ class MainWindow(QMainWindow):
         self.run_btn.clicked.connect(self.run_op)
         self.run_btn.setShortcut("Ctrl+Return")
         self.live_chk = QCheckBox("Canlı (otomatik çalıştır)")
+        self.brute_btn = QPushButton("🔨 Tam Brute-Force")
+        self.brute_btn.setToolTip("Girdiyi tüm algoritmalardan maksimum zincir derinliğiyle, "
+                                  "panodaki her nesneyi anahtar olarak kullanarak geçirir; "
+                                  "sonucu ayrı pencerede gösterir.")
+        self.brute_btn.clicked.connect(self._run_brute)
         self.swap_btn = QPushButton("⇅ Çıktıyı girdiye taşı")
         self.swap_btn.clicked.connect(self._swap)
         self.pin_out_btn = QPushButton("📌 Çıktıyı panoya")
@@ -137,6 +143,7 @@ class MainWindow(QMainWindow):
         self.clear_btn.clicked.connect(lambda: (self.input.clear(), self.output.clear()))
         btn_row.addWidget(self.run_btn)
         btn_row.addWidget(self.live_chk)
+        btn_row.addWidget(self.brute_btn)
         btn_row.addStretch()
         btn_row.addWidget(self.swap_btn)
         btn_row.addWidget(self.pin_out_btn)
@@ -174,6 +181,7 @@ class MainWindow(QMainWindow):
         # Sağ taraftaki kalıcı Pano
         self.pinboard = PinboardPanel()
         self.pinboard.send_to_input.connect(self.input.setPlainText)
+        self.pinboard.send_to_global_key.connect(self._set_global_key_from_pin)
         self.dock = QDockWidget("📌 Pano", self)
         self.dock.setObjectName("pinboardDock")
         self.dock.setWidget(self.pinboard)
@@ -321,6 +329,29 @@ class MainWindow(QMainWindow):
             self.params.set_key(self.global_key.text())
         self.statusBar().showMessage("Parametreler varsayılana döndürüldü")
         self._auto_run()
+
+    def _set_global_key_from_pin(self, text):
+        self.use_global_key.setChecked(True)
+        self.global_key.setText(text)   # _apply_global_key tetiklenir
+        self.statusBar().showMessage("Genel anahtar panodan ayarlandı")
+
+    def _run_brute(self):
+        text = self.input.toPlainText().strip()
+        if not text:
+            self.statusBar().showMessage("Önce girdi kutusuna şifreli metni girin")
+            return
+        keys = [""] + self.pinboard.all_texts()
+        if self.use_global_key.isChecked() and self.global_key.text().strip():
+            keys.append(self.global_key.text())
+        seen, ukeys = set(), []
+        for k in keys:
+            if k not in seen:
+                seen.add(k)
+                ukeys.append(k)
+        op = self.registry.get("★ Otomatik analiz (Magic)")
+        self._brute_dlg = BruteForceDialog(op, text, ukeys, 5, self)
+        self._brute_dlg.show()
+        self.statusBar().showMessage(f"Tam brute-force başladı · {len(ukeys)} anahtar · derinlik 5")
 
     def _pin_from(self, widget):
         """Seçili (yoksa tüm) metni panoya ekler."""

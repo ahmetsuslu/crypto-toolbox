@@ -24,6 +24,7 @@ class PinnedItem(QFrame):
     removed = Signal(object)
     edited = Signal()
     to_input = Signal(str)
+    to_global_key = Signal(str)
 
     def __init__(self, text: str, note: str = "", parent=None):
         super().__init__(parent)
@@ -54,18 +55,22 @@ class PinnedItem(QFrame):
         row = QHBoxLayout()
         row.setSpacing(4)
         send = QPushButton("↦ Girdiye")
+        gkey = QPushButton("↦ Gen.anahtar")
+        gkey.setToolTip("Bu metni genel anahtar yapar")
         copy = QPushButton("⧉")
         copy.setToolTip("Metni panoya (sistem) kopyala")
         dele = QPushButton("✕")
         dele.setToolTip("Bu maddeyi sil")
-        for b in (send, copy, dele):
+        for b in (send, gkey, copy, dele):
             b.setMaximumHeight(24)
         copy.setMaximumWidth(34)
         dele.setMaximumWidth(34)
         send.clicked.connect(lambda: self.to_input.emit(self.text))
+        gkey.clicked.connect(lambda: self.to_global_key.emit(self.text))
         copy.clicked.connect(self._copy)
         dele.clicked.connect(lambda: self.removed.emit(self))
         row.addWidget(send)
+        row.addWidget(gkey)
         row.addStretch()
         row.addWidget(copy)
         row.addWidget(dele)
@@ -81,6 +86,7 @@ class PinnedItem(QFrame):
 
 class PinboardPanel(QWidget):
     send_to_input = Signal(str)
+    send_to_global_key = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -138,6 +144,7 @@ class PinboardPanel(QWidget):
         item.removed.connect(self._remove)
         item.edited.connect(self.save)
         item.to_input.connect(self.send_to_input)
+        item.to_global_key.connect(self.send_to_global_key)
         self.items.append(item)
         # stretch'ten önce ekle (en sona)
         self.vbox.insertWidget(self.vbox.count() - 1, item)
@@ -150,6 +157,10 @@ class PinboardPanel(QWidget):
             item.setParent(None)
             item.deleteLater()
             self.save()
+
+    def all_texts(self) -> list[str]:
+        """Panodaki tüm maddelerin metinleri (brute-force anahtar adayları)."""
+        return [it.text for it in self.items if it.text.strip()]
 
     def clear_all(self):
         for item in list(self.items):
