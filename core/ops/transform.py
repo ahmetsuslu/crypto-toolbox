@@ -11,6 +11,8 @@ ondalık sayı olarak baytlara (ASCII) çözüldüğü şemalar da çözülür.
 """
 from __future__ import annotations
 
+import re
+
 from ..operation import Operation, Param
 from ..util import to_bytes, from_bytes
 
@@ -227,4 +229,61 @@ class SpiralOp(Operation):
                         if r * cols + c < m)
 
 
-OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp(), SpiralOp()]
+class RadixOp(Operation):
+    name = "Sayı tabanı çevirici"
+    category = "Dönüşüm"
+    description = ("Bir veya boşlukla ayrılmış birçok sayıyı tabanlar arası çevirir: "
+                   "255 ↔ ff ↔ 11111111 ↔ 377. 0x/0b/0o önekleri 'Oto'da algılanır.")
+
+    _BASES_IN = ["Oto (önekten)", "2 (ikili)", "8 (sekizli)", "10 (ondalık)", "16 (hex)"]
+    _BASES_OUT = ["2 (ikili)", "8 (sekizli)", "10 (ondalık)", "16 (hex)"]
+
+    def params(self):
+        return [Param("from_base", "Giriş tabanı", "choice", default="10 (ondalık)", choices=self._BASES_IN),
+                Param("to_base", "Çıkış tabanı", "choice", default="16 (hex)", choices=self._BASES_OUT),
+                Param("upper", "Hex büyük harf", "bool", default=False),
+                Param("prefix", "Önek ekle (0x/0b/0o)", "bool", default=False),
+                Param("pad", "Hex'i çift haneye tamamla", "bool", default=False)]
+
+    def _parse(self, tok, fb):
+        t = tok.strip().lower()
+        if fb.startswith("Oto"):
+            if t.startswith("0x"):
+                return int(t, 16)
+            if t.startswith("0b"):
+                return int(t, 2)
+            if t.startswith("0o"):
+                return int(t, 8)
+            return int(t, 10)
+        base = int(fb.split()[0])
+        t = re.sub(r"^0[xbo]", "", t)
+        return int(t, base)
+
+    def _fmt(self, n, base, p):
+        neg = n < 0
+        n = abs(n)
+        if base == 10:
+            s = str(n)
+        elif base == 16:
+            s = format(n, "x")
+            if p["pad"] and len(s) % 2:
+                s = "0" + s
+            if p["upper"]:
+                s = s.upper()
+        elif base == 8:
+            s = format(n, "o")
+        else:
+            s = format(n, "b")
+        if p["prefix"]:
+            s = {2: "0b", 8: "0o", 16: "0x", 10: ""}[base] + s
+        return ("-" + s) if neg else s
+
+    def run(self, data, p):
+        fb = p["from_base"]
+        tb = int(p["to_base"].split()[0])
+        toks = [t for t in re.split(r"[\s,]+", data.strip()) if t]
+        return " ".join(self._fmt(self._parse(t, fb), tb, p) for t in toks)
+
+
+OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp(),
+              SpiralOp(), RadixOp()]
