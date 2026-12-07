@@ -6,6 +6,8 @@ kurulum uyarısı verir.
 """
 from __future__ import annotations
 
+import hashlib
+
 from ..operation import Operation, Param
 from ..util import to_bytes, from_bytes, BYTE_INPUT_FORMATS, BYTE_OUTPUT_FORMATS
 
@@ -269,7 +271,11 @@ class OpenSSLAESOp(Operation):
     def params(self):
         return [Param("direction", "Yön", "choice", default="Decrypt", choices=["Decrypt", "Encrypt"]),
                 Param("password", "Parola", "text", default="",
-                      placeholder="örn. sha256hex(cevap) — 64 haneli hex"),
+                      placeholder="örn. cevap ya da sha256hex(cevap)"),
+                Param("pw_sha256", "Parolayı sha256hex'e çevir (GSMG zarf kuralı)", "bool",
+                      default=False,
+                      help="İşaretliyse gerçek parola = sha256hex(yazdığın parola). "
+                           "GSMG zarfları parola=sha256hex(cevap) kullanır; cevabı yaz, bunu işaretle."),
                 Param("cipher", "Şifre", "choice", default="aes-256-cbc",
                       choices=["aes-256-cbc", "aes-192-cbc", "aes-128-cbc"]),
                 Param("md", "KDF özeti (-md)", "choice", default="sha256",
@@ -282,7 +288,10 @@ class OpenSSLAESOp(Operation):
         _need()
         key_len = {"aes-128-cbc": 16, "aes-192-cbc": 24, "aes-256-cbc": 32}[p["cipher"]]
         md = p["md"]
-        pw = p["password"].encode("utf-8")
+        pw_str = p["password"]
+        if p.get("pw_sha256"):
+            pw_str = hashlib.sha256(pw_str.encode("utf-8")).hexdigest()
+        pw = pw_str.encode("utf-8")
         if p["direction"] == "Decrypt":
             raw = to_bytes(data, p["in_fmt"])
             if raw[:8] == b"Salted__":

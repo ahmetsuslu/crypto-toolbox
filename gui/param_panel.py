@@ -93,12 +93,22 @@ class ParamPanel(QWidget):
         w.textChanged.connect(self.changed)
         return w
 
+    #: Genel anahtarın basılacağı alan adları (öncelik sırasıyla)
+    _KEYISH = ("key", "password", "pass", "passphrase")
+
+    def _key_widget(self):
+        for name in self._KEYISH:
+            if name in self._widgets:
+                return self._widgets[name]
+        return None
+
     def has_key(self) -> bool:
-        return "key" in self._widgets
+        return self._key_widget() is not None
 
     def set_key(self, text: str):
-        """Genel anahtarı, varsa 'key' adlı metin alanına yazar (sinyalsiz)."""
-        item = self._widgets.get("key")
+        """Genel anahtarı, varsa anahtar/parola alanına yazar (sinyalsiz).
+        'key' yoksa 'password'/'pass' alanı da hedeflenir (ör. OpenSSL AES)."""
+        item = self._key_widget()
         if not item:
             return
         _, w = item
