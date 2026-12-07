@@ -20,7 +20,7 @@ class RichOutput(QTextEdit):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setMouseTracking(True)
-        self.viewport().setCursor(Qt.PointingHandCursor)
+        self.viewport().setCursor(Qt.IBeamCursor)
         mono = QFont("Consolas")
         mono.setStyleHint(QFont.Monospace)
         self.setFont(mono)
@@ -31,6 +31,10 @@ class RichOutput(QTextEdit):
     def setPlainText(self, text):
         self._tips = []
         self._clicks = []
+        # Magic/brute görünümünden kalan altı-çizili/renkli "cari format"ı temizle,
+        # yoksa düz çıktı da altı çizili ve bağlantı gibi görünür.
+        self.setCurrentCharFormat(QTextCharFormat())
+        self.viewport().setCursor(Qt.IBeamCursor)
         super().setPlainText(text)
 
     def event(self, e):
@@ -50,6 +54,13 @@ class RichOutput(QTextEdit):
         if steps:
             self.flow_requested.emit(steps, self._flow_input)
         super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        # İmleç yalnız gerçekten tıklanabilir (akış) aralıkta el; diğer yerde normal
+        idx = self.cursorForPosition(e.pos()).position()
+        over = any(a <= idx < b for a, b, _s in self._clicks)
+        self.viewport().setCursor(Qt.PointingHandCursor if over else Qt.IBeamCursor)
+        super().mouseMoveEvent(e)
 
     # ------------------------------------------------------------- yardımcılar
     def _begin(self):
