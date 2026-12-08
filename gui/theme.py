@@ -47,13 +47,13 @@ DARK = {
 
 #: Zemin rolleri (üzerine tema metni ya da eşlenen ön plan rolü yazılır)
 LIGHT_BG = {
-    "readonly_bg": "#f1f3f5",   # salt-okunur (kilitli) metin kutusu
+    "readonly_bg": "#dde3ea",   # salt-okunur (kilitli) metin kutusu (normal zeminden ≥ 1.25:1 ayrık)
     "err_bg": "#fdecea",        # hata bandı
     "warn_bg": "#fff4e5",       # uyarı bandı / "güncel değil" rozeti
     "info_bg": "#e8f0fe",       # bilgi bandı / mod rozeti
 }
 DARK_BG = {
-    "readonly_bg": "#252526",
+    "readonly_bg": "#161b24",
     "err_bg": "#4a2523",
     "warn_bg": "#4a3b1f",
     "info_bg": "#1f3350",

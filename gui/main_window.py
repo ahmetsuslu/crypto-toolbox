@@ -1,26 +1,32 @@
 """Ana pencere: araç ağacı + girdi/parametre/çıktı panelleri."""
 from __future__ import annotations
 
+import base64
+import datetime
 import hashlib
 import html
 import json
 import math
+import os
 import re
 import unicodedata
 from collections import Counter
+from pathlib import Path
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget,
     QTreeWidgetItem, QPlainTextEdit, QTextEdit, QLineEdit, QPushButton, QLabel,
     QScrollArea, QGroupBox, QCheckBox, QApplication, QDockWidget,
     QListWidget, QHeaderView, QComboBox, QMenu, QCompleter, QToolBar, QToolButton,
-    QSizePolicy,
+    QSizePolicy, QFrame, QAbstractSpinBox,
 )
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtCore import Qt, QSettings, QTimer, QUrl, QStringListModel, QByteArray, QEvent
-from PySide6.QtGui import QFont, QDesktopServices, QAction, QTextCursor, QKeySequence
+from PySide6.QtCore import (Qt, QSettings, QTimer, QUrl, QStringListModel, QByteArray, QEvent,
+                            QSize)
+from PySide6.QtGui import (QFont, QFontMetrics, QDesktopServices, QAction, QTextCursor,
+                           QKeySequence, QPalette, QTextDocument)
 
-from core.appdirs import settings_ini
+from core.appdirs import portable_home, settings_ini
 from core.ops import build_registry
 from core.version import APP_VERSION
 from . import theme
@@ -131,6 +137,351 @@ class _FitLabel(QLabel):
         if super().text() != shown:
             super().setText(shown)
 
+    def copy_full(self):
+        """Tam metni panoya kopyalar (ekranda kısa biçimi görünüyor olabilir)."""
+        QApplication.clipboard().setText(self._full)
+
+    def context_menu(self):
+        """Sağ tık menüsü: seçimi kopyala + tam metni kopyala (ekranda görünen ve fareyle
+        seçilebilen kısım dar alanda kısa biçimdir; tam metne buradan ulaşılır)."""
+        m = QMenu(self)
+        sel = self.selectedText()
+        a = m.addAction("Seçimi kopyala")
+        a.setEnabled(bool(sel))
+        a.triggered.connect(lambda: QApplication.clipboard().setText(sel))
+        full = m.addAction("Tam metni kopyala")
+        full.setEnabled(bool(self._full))
+        full.triggered.connect(self.copy_full)
+        return m
+
+    def contextMenuEvent(self, e):
+        self.context_menu().exec(e.globalPos())
+
+
+class _NoteLabel(QLabel):
+    """Bağlantıyla başlayan tek satırlık not (bağlam şeridindeki satır içi not).
+
+    Bağlantı her zaman tam görünür; sığmayan açıklayıcı kuyruk sözcük sınırında ' …' ile kısalır
+    (kesildiği belli olur). text() ve plain_text() tam notu, shown_text() ekrandakini verir; tam
+    metin ipucunda ve sağ tık menüsündedir. Klavye: Tab ile gelince bağlantı odaklanır (vurgulu
+    görünür), Enter / Boşluk bağlantıyı çalıştırır. Asgari genişlik dayatmaz. Yalnız arayüz
+    metnidir; veri kısaltmaz."""
+
+    _KEYS = (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._href = self._link = self._tail = self._color = self._extra = ""
+        self.setTextFormat(Qt.RichText)
+        self.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def set_note(self, href, link, tail, color, tip, extra=""):
+        """Notu yazar: bağlantı metni + açıklayıcı kuyruk. extra: notun yanında gizlenen ek
+        metin (ör. araç açıklaması); ipucunda ve sağ tık menüsünde durur."""
+        self._href, self._link, self._tail, self._color, self._extra = (
+            href, link, tail, color, extra or "")
+        self.setToolTip(tip + (f"\n\n{self._extra}" if self._extra else ""))
+        self._refit()
+
+    def _html(self, tail):
+        return (f"<a href=\"{html.escape(self._href)}\" style=\"color:{self._color};\">"
+                f"{html.escape(self._link)}</a>{html.escape(tail)}")
+
+    def text(self):
+        """Tam not (zengin metin); ekranda kısa biçimi görünüyor olabilir: shown_text."""
+        return self._html(self._tail) if self._href else ""
+
+    def plain_text(self):
+        return self._link + self._tail
+
+    def shown_text(self):
+        """Ekranda görünen not (düz metin)."""
+        doc = QTextDocument()
+        doc.setHtml(super().text())
+        return doc.toPlainText()
+
+    @staticmethod
+    def _cuts(tail):
+        """Kesilebilecek boşlukların konumları: sözcük sınırları; yalnız simgeden oluşan parça
+        ("=", "—") iki komşusuna yapışıktır ("Girdi = …" gibi yarım ifade kalmaz)."""
+        def symbol(tok):
+            return bool(tok) and not any(c.isalnum() for c in tok)
+        out = []
+        for i, c in enumerate(tail):
+            if c != " " or i == 0:
+                continue
+            before = tail[:i].rsplit(" ", 1)[-1]
+            after = tail[i + 1:].split(" ", 1)[0]
+            if not symbol(before) and not symbol(after):
+                out.append(i)
+        return out
+
+    def _refit(self):
+        if not self._href:
+            if super().text():
+                super().setText("")
+            return
+        tail = self._tail
+        fm = self.fontMetrics()
+        room = self.contentsRect().width() - fm.horizontalAdvance(self._link) - 2
+        if self.width() > 0 and fm.horizontalAdvance(tail) > room:
+            cuts = self._cuts(tail)
+            lo, hi, best = 0, len(cuts) - 1, None     # sığan en uzun baş (ikili arama)
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if fm.horizontalAdvance(tail[:cuts[mid]] + " …") <= room:
+                    best, lo = mid, mid + 1
+                else:
+                    hi = mid - 1
+            tail = tail[:cuts[best]] + " …" if best is not None else " …"
+        shown = self._html(tail)
+        if super().text() != shown:
+            super().setText(shown)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._refit()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._refit()
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)
+        # Tab / Shift+Tab ile gelince bağlantının kendisi odaklanır (vurgulu): etiket boş bir
+        # sekme durağı olmaz. Tek bağlantı var; ileri arama onu her iki yönden de bulur.
+        if self._href and e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason):
+            QLabel.focusNextPrevChild(self, True)
+
+    def focusNextPrevChild(self, next):
+        # QLabel Tab/Shift+Tab'ı önce kendi bağlantıları arasında gezinmek için kullanır; tek
+        # bağlantı olduğundan geri yönde odak etikette takılırdı. Odak her iki yönde de çıkar.
+        return QWidget.focusNextPrevChild(self, next)
+
+    def keyPressEvent(self, e):
+        if self._href and e.key() in self._KEYS and not e.modifiers() & ~Qt.KeypadModifier:
+            e.accept()
+            self.linkActivated.emit(self._href)
+            return
+        super().keyPressEvent(e)
+
+    def context_menu(self):
+        """Sağ tık menüsü: notun ve (varsa) gizlenen ek metnin tamamını kopyala."""
+        m = QMenu(self)
+        a = m.addAction(self._link)
+        a.triggered.connect(lambda: self.linkActivated.emit(self._href))
+        m.addSeparator()
+        full = m.addAction("Tam metni kopyala")
+        full.triggered.connect(lambda: QApplication.clipboard().setText(self.plain_text()))
+        if self._extra:
+            ex = m.addAction("Araç açıklamasını kopyala")
+            ex.triggered.connect(lambda: QApplication.clipboard().setText(self._extra))
+        return m
+
+    def contextMenuEvent(self, e):
+        self.context_menu().exec(e.globalPos())
+
+
+class _Crumbs(QWidget):
+    """Kırıntı yolu: "Reçete › ROT13 › Atbash". Her adım düz bir düğmedir (eylemi tetiklenince
+    o adım seçilir); baş ("Reçete") ve ayırıcılar soluk etikettir. Sığmayınca BAŞTAN kısalır:
+    önce baş, sonra ilk adımlar soldaki "…" menüsüne gider; seçili (son) adım her zaman
+    görünür. Asgari genişlik dayatmaz (pencerenin asgarisini büyütmez). actions(): baş,
+    ayırıcı ve adım eylemleri sırayla."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self._lay = lay
+        self.more_btn = QToolButton(self)
+        self.more_btn.setObjectName("crumbMore")
+        self.more_btn.setText("…")
+        self.more_btn.setAutoRaise(True)
+        self.more_btn.setPopupMode(QToolButton.InstantPopup)
+        self.more_btn.setToolTip("Sığmayan adımlar")
+        self.more_btn.setStyleSheet("QToolButton#crumbMore::menu-indicator { image: none; }")
+        self.more_menu = QMenu(self.more_btn)
+        self.more_btn.setMenu(self.more_menu)
+        self.more_btn.setVisible(False)
+        lay.addWidget(self.more_btn)
+        lay.addStretch(1)
+        self._head = None
+        self._segs = []                 # [(ayırıcı etiketi, adım düğmesi, eylem)]
+        self._muted = ""
+
+    def set_muted(self, css_color):
+        self._muted = css_color
+        for lbl in self._labels():
+            lbl.setStyleSheet(f"color:{css_color};")
+
+    def _labels(self):
+        return ([self._head] if self._head is not None else []) + [s for s, _b, _a in self._segs]
+
+    def _label(self, text):
+        lbl = QLabel(text, self)
+        lbl.setStyleSheet(f"color:{self._muted};" if self._muted else "")
+        lbl.setContentsMargins(3, 0, 3, 0)
+        return lbl
+
+    def set_path(self, head_text, steps):
+        """Yolu yeniden kurar: steps = [(metin, ipucu, tıklanınca çağrılacak işlev)]; son adım
+        kalın. Oluşturulan adım eylemlerini sırayla döndürür."""
+        for a in self.actions():
+            self.removeAction(a)
+            a.deleteLater()
+        for w in self._labels() + [b for _s, b, _a in self._segs]:
+            self._lay.removeWidget(w)
+            w.hide()
+            w.deleteLater()
+        self.more_menu.clear()
+        self._head, self._segs = None, []
+        head_act = QAction(head_text, self)
+        self.addAction(head_act)
+        self._head = self._label(head_text)
+        self._lay.insertWidget(self._lay.count() - 1, self._head)
+        out = []
+        for i, (text, tip, slot) in enumerate(steps):
+            sep_act = QAction("›", self)
+            self.addAction(sep_act)
+            act = QAction(text, self)
+            act.setToolTip(tip)
+            btn = QToolButton(self)
+            btn.setAutoRaise(True)
+            btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+            if i == len(steps) - 1:
+                f = act.font(); f.setBold(True); act.setFont(f)
+            btn.setDefaultAction(act)
+            btn.setFont(act.font())
+            act.triggered.connect(lambda _c=False, s=slot: s())
+            self.addAction(act)
+            sep = self._label("›")
+            self._lay.insertWidget(self._lay.count() - 1, sep)
+            self._lay.insertWidget(self._lay.count() - 1, btn)
+            self._segs.append((sep, btn, act))
+            out.append(act)
+        self.updateGeometry()
+        self._relayout()
+        return out
+
+    def button_for(self, act):
+        return next((b for _s, b, a in self._segs if a is act), None)
+
+    def _relayout(self):
+        """Sığan kırıntıları gösterir; sığmayan BAŞTAKİLER "…" menüsüne gider."""
+        if not self._segs:
+            self.more_btn.setVisible(False)
+            return
+        avail = self.width()
+        widths = []
+        for sep, btn, act in self._segs:
+            btn.setText(act.text().replace("&", "&&"))      # kısaltılmışsa tam ada dön
+            widths.append(sep.sizeHint().width() + btn.sizeHint().width())
+        head_w = self._head.sizeHint().width()
+        clipped = head_w + sum(widths) > avail
+        bare = False                    # en dar hâl: yalnız son adım ("…" ve ayırıcısı da yok)
+        first = 0
+        if clipped:
+            used, keep = self.more_btn.sizeHint().width(), 0
+            for w in reversed(widths):
+                if keep and used + w > avail:
+                    break
+                used += w
+                keep += 1
+            first = len(widths) - keep
+            if keep == 1 and used > avail:
+                # Son adım bile sığmıyor: düğme metni (arayüz etiketi) sığdığı kadar kısalır, tam
+                # ad ipucunda. Birkaç harf bile sığmıyorsa "…" ve ayırıcı da çekilir (önceki
+                # adımlar reçete ağacında seçilebilir).
+                sep, btn, act = self._segs[-1]
+                fm = btn.fontMetrics()
+                pad = btn.sizeHint().width() - fm.horizontalAdvance(btn.text())
+                room = avail - self.more_btn.sizeHint().width() - sep.sizeHint().width() - pad
+                if room < fm.horizontalAdvance(act.text()[:4] + "…"):
+                    bare, room = True, avail - pad
+                btn.setText(fm.elidedText(act.text(), Qt.ElideRight,
+                                          max(room, 16)).replace("&", "&&"))
+        self._head.setVisible(not clipped)
+        self.more_btn.setVisible(clipped and not bare)
+        self.more_menu.clear()
+        for i, (sep, btn, act) in enumerate(self._segs):
+            sep.setVisible(i >= first and not bare)
+            btn.setVisible(i >= first)
+            if i < first:
+                self.more_menu.addAction(act)
+
+    def visible_steps(self):
+        """Şeritte görünen adım eylemleri (sınama ve ölçüm için)."""
+        return [a for _s, b, a in self._segs if not b.isHidden()]
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._relayout()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._relayout()
+
+    def sizeHint(self):
+        h = self.more_btn.sizeHint().height()
+        w = self._head.sizeHint().width() if self._head is not None else 0
+        for sep, btn, act in self._segs:
+            h = max(h, btn.sizeHint().height())
+            fm = btn.fontMetrics()              # son adım kısaltılmış olabilir: tam adla ölç
+            w += (sep.sizeHint().width() + btn.sizeHint().width()
+                  - fm.horizontalAdvance(btn.text()) + fm.horizontalAdvance(act.text()))
+        return QSize(w, h)
+
+    def minimumSizeHint(self):
+        return QSize(0, self.sizeHint().height())
+
+
+class _OwnerBox(QGroupBox):
+    """Başlığı mod ve sahibi söyleyen kutu (Girdi / Çıktı). Başlık uzun araç adı taşıyabilir;
+    pencerenin asgari genişliğini büyütmez: asgari genişlik yalnız içerikten gelir. Dar alanda
+    başlık '…' ile kısalır (kesildiği belli olur); title() tam başlığı verir (aynı bilgi bağlam
+    şeridinde de durur)."""
+
+    def __init__(self, title="", parent=None):
+        super().__init__(title, parent)
+        self._full_title = title
+
+    def setTitle(self, title):
+        self._full_title = title
+        self._fit_title()
+
+    def title(self):
+        return self._full_title
+
+    def shown_title(self):
+        return QGroupBox.title(self)
+
+    def _fit_title(self):
+        full = self._full_title
+        f = QFont(self.font()); f.setBold(True)     # bazı biçemler başlığı kalın çizer
+        fm = QFontMetrics(f)
+        avail = self.width() - 24
+        shown = full
+        if self.width() > 0 and fm.horizontalAdvance(full) > avail:
+            shown = fm.elidedText(full, Qt.ElideRight, max(avail, 20))
+        if QGroupBox.title(self) != shown:
+            QGroupBox.setTitle(self, shown)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_title()
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        s.setWidth(min(s.width(), QWidget.minimumSizeHint(self).width()))
+        return s
+
 
 class MainWindow(QMainWindow):
     #: Sol sütunun (araç listesi + reçete) varsayılan genişliği; pencere genişleyince sabit kalır
@@ -147,13 +498,36 @@ class MainWindow(QMainWindow):
     _IO_SLACK = 150
     #: Durum çubuğu iletilerinin süresi (ms): bilgi / uyarı / hata. Süresiz ileti yoktur.
     _SAY_MS = {"info": 4000, "warn": 6000, "err": 8000}
+    #: Ayar yedeğinin dosya adı ve yapıldığını gösteren QSettings anahtarı
+    _BACKUP_NAME = "settings_backup.json"
+    _BACKUP_FLAG = "settingsBackupDone"
+    #: Kilitli (üst adımın çıktısı olan) girdiye yazan eylemlerin ipucu
+    _LOCKED_TIP = "Bu girdi üst adımın çıktısıdır"
+
+    @property
+    def current_step(self):
+        """Düzenlenen (seçili) reçete adımı ya da None (tek-araç / araç seçilmedi)."""
+        return self._current_step
+
+    @current_step.setter
+    def current_step(self, node):
+        # Bir adım seçilince (düzenlenmeye başlanınca) o adım ekleme hedefi de olur; adım
+        # modundan çıkmak (None) hedefi silmez.
+        self._current_step = node
+        if isinstance(node, dict):
+            self.recipe_target = node
 
     def __init__(self):
         super().__init__()
+        # Güvenlik ağı: bu sürümün ilk açılışında, kayıt okunmadan/yazılmadan ÖNCE ayar yedeği
+        self._backup_settings()
         self.setWindowTitle(f"Kripto Araç Kutusu — Crypto Toolbox v{APP_VERSION}")
         self.resize(1180, 760)     # kayıtlı boyut yoksa _restore_window_state ekrana göre ayarlar
         self.registry = build_registry()
         self.current_op = None
+        # '+' ve "⤷ Alt dal"ın ekleme hedefi (adım dict'i ya da None = kök). current_step'ten
+        # ayrıdır: araç ağacından araç seçmek hedefi silmez. Kalıcı değildir.
+        self.recipe_target = None
         self.current_step = None   # düzenlenen reçete adımı (dict) ya da None
         self.recipe = []           # kök düğümler: [{op, values, input, result, error, children, parent}]
         self.recipe_src = ""       # reçetenin başlangıç girdisi (girdi kutusundan ayrı)
@@ -169,6 +543,14 @@ class MainWindow(QMainWindow):
         self._restore_params = None   # açılışta son araca yüklenecek kayıtlı parametreler
         self._restoring = False       # açılıştaki geri yükleme sürüyor (kayıtlı çıktı silinmesin)
         self._io_defaults_pending = False   # varsayılan girdi/param/çıktı yükseklikleri bekliyor
+        self._input_owner = None      # girdi kutusunun sahibi: id(adım) ya da None (kaynak metin)
+        self._input_locked = False    # girdi üst adımın çıktısı (salt okunur, soluk zemin)
+        self._plus_tip = "Kök adım olarak ekle"   # araç satırlarındaki '+' ipucu (hedefe göre)
+        self._target_item = None      # ağaçta kalın yazılan ekleme hedefi öğesi
+        self._crumb_actions = []      # kırıntı yolundaki (eylem, adım) çiftleri
+        # "Tek araca dön"den hemen sonra (araç, hedef adım): satır içi not bu çiftte gizlenir;
+        # sonraki araç seçiminde ya da parametre değişince düşer.
+        self._note_hold = None
         # Girdi YAZIMI sırasında reçeteyi her tuşta değil, yazım durunca bir kez çalıştır
         self._recipe_timer = QTimer(self)
         self._recipe_timer.setSingleShot(True)
@@ -249,13 +631,26 @@ class MainWindow(QMainWindow):
         self.add_root_btn.setToolTip("Seçili aracı yeni bir KÖK adım olarak ekler.")
         self.add_root_btn.clicked.connect(lambda: self._add_picked(as_child=False))
         self.add_child_btn = self._tool_button("⤷ Alt dal")
-        self.add_child_btn.setToolTip("Seçili aracı, ağaçta seçili düğümün ÇOCUĞU olarak ekler "
-                                      "(dallanma). Önce ağaçtan bir düğüm seçin.")
         self.add_child_btn.clicked.connect(lambda: self._add_picked(as_child=True))
         addrow.addWidget(self.recipe_pick, 1)
         addrow.addWidget(self.add_root_btn)
         addrow.addWidget(self.add_child_btn)
         rlv.addLayout(addrow)
+
+        # --- ekleme hedefi: '+' ve "⤷ Alt dal" yeni adımı nereye ekler ---
+        trow = QHBoxLayout()
+        trow.setSpacing(4)
+        # Uzun araç adı sol sütunu genişletmesin: dar alanda '…' ile kısalır, tam metin ipucunda
+        self.target_lbl = _FitLabel(lines=1)
+        self.target_root_btn = self._tool_button("kök yap")
+        self.target_root_btn.setToolTip("Ekleme hedefini kaldırır: '+' yeni KÖK adım ekler")
+        self.target_root_btn.clicked.connect(self._clear_target)
+        # Gizliyken de yerini korur: hedef gelip gidince alttaki reçete ağacı zıplamaz
+        sp = self.target_root_btn.sizePolicy(); sp.setRetainSizeWhenHidden(True)
+        self.target_root_btn.setSizePolicy(sp)
+        trow.addWidget(self.target_lbl, 1)
+        trow.addWidget(self.target_root_btn)
+        rlv.addLayout(trow)
 
         # --- ağaç ---
         self.recipe_tree = QTreeWidget()
@@ -322,42 +717,58 @@ class MainWindow(QMainWindow):
         self.use_global_key.toggled.connect(self._apply_global_key)
         self.global_key.textChanged.connect(self._apply_global_key)
 
-        # Başlık ve istatistik etiketleri pencerenin asgari genişliğini belirlemez (Ignored):
-        # sığmayan kısım kesilir, tam metin ipucundadır (_set_label).
-        self.op_title = QLabel()
-        f = self.op_title.font(); f.setBold(True); f.setPointSize(f.pointSize() + 2)
-        self.op_title.setFont(f)
-        self.op_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self._set_label(self.op_title, "Araç seçilmedi")
-        # Açıklama en çok iki satır (renk: _apply_theme): uzun açıklama dar pencerede orta
-        # sütunu ezmesin; sığmayan kısım '…' ile biter, tam metin ipucundadır.
-        self.op_desc = _FitLabel(lines=2)
+        self._build_context_bar()
 
-        in_box = QGroupBox("Girdi")
+        in_box = _OwnerBox("Girdi")
+        self.in_box = in_box
         inl = QVBoxLayout(in_box)
-        in_tools = QHBoxLayout()
-        self.to_upper_btn = QPushButton("BÜYÜK harf")
-        self.to_lower_btn = QPushButton("küçük harf")
-        self.strip_ws_btn = QPushButton("Boşlukları sil")
-        self.to_upper_btn.setToolTip("Girdiyi büyük harfe çevirir")
-        self.to_lower_btn.setToolTip("Girdiyi küçük harfe çevirir")
-        self.strip_ws_btn.setToolTip("Girdideki tüm boşluk/satır sonlarını siler")
-        self.to_upper_btn.clicked.connect(lambda: self._set_source_text(self.input.toPlainText().upper()))
-        self.to_lower_btn.clicked.connect(lambda: self._set_source_text(self.input.toPlainText().lower()))
-        self.strip_ws_btn.clicked.connect(
+        # Girdi eylem şeridi (çıktı şeridi gibi): sığmayan eylemler » menüsüne taşar, böylece
+        # "Kaynağa git" ve "Girdiyi temizle" pencerenin asgari genişliğini büyütmez.
+        self.in_bar = QToolBar("Girdi eylemleri")
+        self.in_bar.setObjectName("inputToolbar")
+        self.in_bar.setMovable(False)
+        self.in_bar.setFloatable(False)
+        self.in_bar.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        # Yalnız girdi kilitliyken (alt adımda) görünür: zincirin kök adımını seçer
+        self.act_goto_src = QAction("↑ Kaynağa git", self)
+        self.act_goto_src.setToolTip("Zincirin kök adımını seçer: girdisi düzenlenebilir "
+                                     "reçete kaynağıdır")
+        self.act_goto_src.triggered.connect(self._goto_source)
+        self.act_goto_src.setVisible(False)
+        self.act_upper = QAction("BÜYÜK harf", self)
+        self.act_upper.setToolTip("Girdiyi büyük harfe çevirir")
+        self.act_upper.triggered.connect(
+            lambda: self._set_source_text(self.input.toPlainText().upper()))
+        self.act_lower = QAction("küçük harf", self)
+        self.act_lower.setToolTip("Girdiyi küçük harfe çevirir")
+        self.act_lower.triggered.connect(
+            lambda: self._set_source_text(self.input.toPlainText().lower()))
+        self.act_strip_ws = QAction("Boşlukları sil", self)
+        self.act_strip_ws.setToolTip("Girdideki tüm boşluk/satır sonlarını siler")
+        self.act_strip_ws.triggered.connect(
             lambda: self._set_source_text(re.sub(r"\s+", "", self.input.toPlainText())))
-        self.pin_in_btn = QPushButton("📌 Panoya")
-        self.pin_in_btn.setToolTip("Seçili (yoksa tüm) girdiyi sağdaki panoya ekler")
-        self.pin_in_btn.clicked.connect(lambda: self._pin_from(self.input))
-        for b in (self.to_upper_btn, self.to_lower_btn, self.strip_ws_btn, self.pin_in_btn):
-            b.setMaximumWidth(120)
-            in_tools.addWidget(b)
-        in_tools.addStretch()
+        self.act_pin_in = QAction("📌 Panoya", self)
+        self.act_pin_in.setToolTip("Seçili (yoksa tüm) girdiyi sağdaki panoya ekler")
+        self.act_pin_in.triggered.connect(lambda: self._pin_from(self.input))
+        # "Girdiyi temizle": eski "Temizle"nin girdi yarısı (geri alınabilir: Ctrl+Z)
+        self.act_clear = QAction("Girdiyi temizle", self)
+        self.act_clear.setToolTip("Girdiyi temizler (Ctrl+Z geri getirir)")
+        self.act_clear.triggered.connect(self._clear_input)
+        for a in (self.act_goto_src, self.act_upper, self.act_lower, self.act_strip_ws,
+                  self.act_pin_in, self.act_clear):
+            self.in_bar.addAction(a)
+        # Eski adlar korunur: şeritteki düğmeler (.click / .isEnabled / .text)
+        self.goto_src_btn = self.in_bar.widgetForAction(self.act_goto_src)
+        self.to_upper_btn = self.in_bar.widgetForAction(self.act_upper)
+        self.to_lower_btn = self.in_bar.widgetForAction(self.act_lower)
+        self.strip_ws_btn = self.in_bar.widgetForAction(self.act_strip_ws)
+        self.pin_in_btn = self.in_bar.widgetForAction(self.act_pin_in)
+        self.clear_btn = self.in_bar.widgetForAction(self.act_clear)
         self.input = QPlainTextEdit()
         self.input.setFont(mono)
         self.input.setTabChangesFocus(True)     # Tab sekme yazmaz, sonraki alana geçer
         self.in_stats = self._stats_label()
-        inl.addLayout(in_tools)
+        inl.addWidget(self.in_bar)
         inl.addWidget(self.input)
         inl.addWidget(self.in_stats)
 
@@ -394,7 +805,8 @@ class MainWindow(QMainWindow):
         pbl.addWidget(scroll)
 
         # Çıktı eylem şeridi: çıktının üstünde; sığmayan eylemler » menüsüne taşar
-        out_box = QGroupBox("Çıktı")
+        out_box = _OwnerBox("Çıktı")
+        self.out_box = out_box
         outl = QVBoxLayout(out_box)
         self.out_bar = QToolBar("Çıktı eylemleri")
         self.out_bar.setObjectName("outputToolbar")
@@ -408,20 +820,22 @@ class MainWindow(QMainWindow):
         self.act_pin_out.triggered.connect(lambda: self._pin_from(self.output))
         self.act_copy = QAction("⧉ Çıktıyı kopyala", self)
         self.act_copy.triggered.connect(self._copy)
-        self.act_clear = QAction("Temizle", self)
-        self.act_clear.setToolTip("Girdiyi ve çıktıyı temizler (Ctrl+Z girdiyi geri getirir)")
-        self.act_clear.triggered.connect(self._clear_io)
-        for a in (self.act_swap, self.act_pin_out, self.act_copy, self.act_clear):
+        self.act_clear_out = QAction("Çıktıyı temizle", self)
+        self.act_clear_out.setToolTip("Çıktı kutusunu temizler (girdiye ve reçeteye dokunmaz)")
+        self.act_clear_out.triggered.connect(self._clear_output)
+        for a in (self.act_swap, self.act_pin_out, self.act_copy, self.act_clear_out):
             self.out_bar.addAction(a)
         # Eski adlar korunur: şeritteki düğmeler (.click / .isEnabled / .setEnabled)
         self.swap_btn = self.out_bar.widgetForAction(self.act_swap)
         self.pin_out_btn = self.out_bar.widgetForAction(self.act_pin_out)
         self.copy_btn = self.out_bar.widgetForAction(self.act_copy)
-        self.clear_btn = self.out_bar.widgetForAction(self.act_clear)
-        # Girdi kutusuna yazanlar: çocuk düğümde (salt-okunur girdi) devre dışı kalır. Şerit
+        self.clear_out_btn = self.out_bar.widgetForAction(self.act_clear_out)
+        # Girdi kutusuna yazanlar: alt adımda (kilitli girdi) devre dışı kalır. Şerit
         # eylemlerinde eylemin kendisi kapatılır (düğme ve » menüsündeki kopyası birlikte).
-        self._input_writers = (self.to_upper_btn, self.to_lower_btn, self.strip_ws_btn,
+        self._input_writers = (self.act_upper, self.act_lower, self.act_strip_ws,
                                self.act_swap, self.act_clear)
+        # Kilit kalkınca geri yazılacak özgün ipuçları
+        self._writer_tips = [(wr, wr.toolTip()) for wr in self._input_writers]
         self.output = RichOutput()
         self.output.flow_requested.connect(self._open_flow)
         self.out_stats = self._stats_label()
@@ -429,8 +843,7 @@ class MainWindow(QMainWindow):
         outl.addWidget(self.output)
         outl.addWidget(self.out_stats)
 
-        cv.addWidget(self.op_title)
-        cv.addWidget(self.op_desc)
+        cv.addWidget(self.context_bar)
         self.io_split = QSplitter(Qt.Vertical)
         self.io_split.setObjectName("ioSplit")
         self.io_split.addWidget(in_box)
@@ -468,6 +881,20 @@ class MainWindow(QMainWindow):
         pano.setToolTip("Panoyu göster / gizle (F9)")
 
         self._build_toolbar()
+
+        # Durum çubuğunda kalıcı mod rozeti ("Tek araç" / "Reçete adımı 2/3")
+        self.mode_status = QLabel()
+        self.mode_status.setObjectName("modeStatus")
+        self.statusBar().addPermanentWidget(self.mode_status)
+
+        # Esc: pencere düzeyinde TEK eylem (aynı tuşa ikinci bir widget kısayolu tanımlanmaz:
+        # "Ambiguous shortcut overload" ikisini de çalıştırmaz). Açık menü/diyaloglar ayrı
+        # pencere olduğundan kendi Esc davranışları korunur.
+        self.act_escape = QAction("Aramayı temizle / adım modundan çık", self)
+        self.act_escape.setShortcut(QKeySequence(Qt.Key_Escape))
+        self.act_escape.setShortcutContext(Qt.WindowShortcut)
+        self.act_escape.triggered.connect(self._on_escape)
+        self.addAction(self.act_escape)
 
         # Girdi değişimi (tek araç ya da reçete kaynağı)
         self.input.textChanged.connect(self._on_input_changed)
@@ -513,6 +940,65 @@ class MainWindow(QMainWindow):
         """Etiket metnini yazar; tam metin ipucunda da durur (etiket dar alanda kesilebilir)."""
         lbl.setText(text)
         lbl.setToolTip(text)
+
+    def _build_context_bar(self):
+        """Orta sütunun üstündeki bağlam şeridi (QFrame#contextBar): mod rozeti, başlık ya da
+        kırıntı yolu, "Tek araca dön", tek satır açıklama ve satır içi not. İçeriği yalnız
+        _update_context yazar. Şeridin hiçbir parçası pencerenin asgari genişliğini büyütmez:
+        başlık, kırıntı yolu, açıklama ve not yatayda Ignored'dır (tam metin ipucunda)."""
+        bar = QFrame()
+        bar.setObjectName("contextBar")
+        bl = QVBoxLayout(bar)
+        bl.setContentsMargins(0, 0, 0, 2)
+        bl.setSpacing(2)
+        # Başlık satırı: yüksekliği moddan bağımsız (başlık / kırıntı yolu / "Tek araca dön"
+        # gidip gelince altındaki Girdi-Parametreler-Çıktı bloğu zıplamaz: _update_context)
+        self._ctx_row = QWidget()
+        row = QHBoxLayout(self._ctx_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.mode_badge = QLabel()
+        self.mode_badge.setObjectName("modeBadge")
+        self.mode_badge.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        # Tek-araç modunda başlık (aracın adı); adım modunda tam kırıntı yolu metnini taşır ama
+        # gizlidir (yerine tıklanabilir kırıntı yolu görünür). Eski ad korunur. Dar alanda '…'
+        # ile kısalır; tam metin text() ve ipucunda.
+        self.op_title = _FitLabel(lines=1)
+        f = self.op_title.font(); f.setBold(True); f.setPointSize(f.pointSize() + 2)
+        self.op_title.setFont(f)
+        # Kırıntı yolu: "Reçete › ROT13 › Atbash"; her adım düz bir düğme (tıklanınca o adım
+        # seçilir). Sığmazsa baştan kısalır ("… › Atbash"): seçili adım her zaman görünür.
+        self.crumb_bar = _Crumbs()
+        self.crumb_bar.setObjectName("crumbBar")
+        self.crumb_bar.setVisible(False)
+        self.back_btn = QToolButton()
+        self.back_btn.setText("Tek araca dön")
+        self.back_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.back_btn.setToolTip(
+            "Reçeteden çıkar ve bu aracı, adımın şu anki parametre değerleriyle, kaynak metin "
+            "üzerinde TEK ARAÇ olarak açar. Adım ve reçete değişmez.")
+        self.back_btn.clicked.connect(self._back_to_tool)
+        self.back_btn.setVisible(False)
+        row.addWidget(self.mode_badge)
+        row.addWidget(self.op_title, 1)
+        row.addWidget(self.crumb_bar, 1)
+        row.addWidget(self.back_btn)
+        bl.addWidget(self._ctx_row)
+        # Açıklama TEK satır (renk: _apply_theme): sığmayan kısım görünmez, tam metin ipucunda
+        # ve sağ tık "Tam metni kopyala"da; uzun açıklama orta sütunu büyütmez.
+        self.op_desc = _FitLabel(lines=1)
+        self.op_desc.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        bl.addWidget(self.op_desc)
+        # Satır içi not (yalnız tek-araç modunda ve ekleme hedefi varken); açıklama satırının
+        # YERİNE çıkar (şerit hep iki satır: Girdi bloğu zıplamaz). Bağlantı metnin BAŞINDA
+        # durur: dar alanda ' …' ile kısalan, açıklayıcı son kısımdır (tam metin ipucunda).
+        # Bağlantıya klavyeyle de ulaşılır (Tab ile odak, Enter ile ekle).
+        self.ctx_note = _NoteLabel()
+        self.ctx_note.setObjectName("contextNote")
+        self.ctx_note.linkActivated.connect(self._on_context_link)
+        self.ctx_note.setVisible(False)
+        bl.addWidget(self.ctx_note)
+        self.context_bar = bar
 
     def _build_toolbar(self):
         """Ana araç çubuğu: Çalıştır, Canlı, genel anahtar, Tam Brute-Force, Pano."""
@@ -563,14 +1049,19 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         bar = self.menuBar()
-        # Araç çubuğu ve çıktı şeridindeki eylemlerin klavyeyle (Alt / F10) erişilen yolu;
-        # aynı QAction nesneleri (etkinlik durumu her yerde aynı)
+        # Araç çubuğu, girdi ve çıktı şeritlerindeki eylemlerin klavyeyle (Alt / F10) erişilen
+        # yolu; aynı QAction nesneleri (etkinlik/görünürlük her yerde aynı: "Kaynağa git" yalnız
+        # girdi kilitliyken görünür, kilitliyken girdiye yazanlar devre dışıdır)
         toolm = bar.addMenu("Araç")
         toolm.addAction(self.act_run)
         toolm.addAction(self.act_live)
         toolm.addAction(self.act_brute)
         toolm.addSeparator()
-        for a in (self.act_swap, self.act_pin_out, self.act_copy, self.act_clear):
+        for a in (self.act_goto_src, self.act_upper, self.act_lower, self.act_strip_ws,
+                  self.act_pin_in, self.act_clear):
+            toolm.addAction(a)
+        toolm.addSeparator()
+        for a in (self.act_swap, self.act_pin_out, self.act_copy, self.act_clear_out):
             toolm.addAction(a)
         self.tool_menu = toolm
         viewm = bar.addMenu("Görünüm")
@@ -675,10 +1166,17 @@ class MainWindow(QMainWindow):
         muted = theme.css("muted")
         self.count_lbl.setStyleSheet(f"color:{muted};")
         self.op_desc.setStyleSheet(f"color:{muted};")
+        self.target_lbl.setStyleSheet(f"color:{muted};")
+        self.crumb_bar.set_muted(muted)     # kırıntı başı ve ayırıcılar: soluk ama etkin metin
         for lbl in (self.in_stats, self.out_stats):
             lbl.setStyleSheet(f"color:{muted}; font-size:{theme.STATS_PX}px;")
+        self.mode_badge.setStyleSheet(
+            f"QLabel#modeBadge {{ background:{theme.css('info_bg')}; color:{theme.css('link')};"
+            f" font-weight:bold; border-radius:3px; padding:1px 6px; }}")
         if self._update_label is not None and self._update_link is not None:
             self._paint_update_link(*self._update_link)
+        self._apply_input_palette()     # kilitli girdinin zemini temaya göre
+        self._update_context()          # satır içi notun bağlantı rengi
 
     def _say(self, msg, kind="info", ms=None):
         """Durum çubuğuna SÜRELİ ileti yazar; dosyadaki tüm durum iletilerinin tek yolu.
@@ -784,6 +1282,62 @@ class MainWindow(QMainWindow):
         if ini is not None:
             return QSettings(str(ini), QSettings.IniFormat)
         return QSettings("CryptoToolbox", "CryptoToolbox")
+
+    @classmethod
+    def _backup_path(cls):
+        """Ayar yedeğinin yolu: taşınabilir klasör ya da ~/.crypto_toolbox (pano ile aynı yer)."""
+        return (portable_home() or Path.home() / ".crypto_toolbox") / cls._BACKUP_NAME
+
+    @staticmethod
+    def _json_value(v):
+        """QSettings değerini JSON'a yazılabilir biçime çevirir (bayt dizisi → base64)."""
+        if isinstance(v, QByteArray):
+            return {"__bytes__": base64.b64encode(bytes(v.data())).decode("ascii")}
+        if isinstance(v, (bytes, bytearray)):
+            return {"__bytes__": base64.b64encode(bytes(v)).decode("ascii")}
+        if v is None or isinstance(v, (bool, int, float, str)):
+            return v
+        if isinstance(v, (list, tuple)):
+            return [MainWindow._json_value(x) for x in v]
+        if isinstance(v, dict):
+            return {str(k): MainWindow._json_value(x) for k, x in v.items()}
+        return str(v)
+
+    def _backup_settings(self):
+        """Güvenlik ağı: bu sürümün İLK açılışında, kayıt geri yüklenmeden önce tüm QSettings
+        anahtarlarını bir kez settings_backup.json'a yazar ({"created", "app_version", "keys"};
+        bayt değerleri {"__bytes__": base64}). Yapıldığı 'settingsBackupDone' ile işaretlenir.
+        Hiç ayar yoksa (ilk kurulum) dosya yazılmaz, yalnız işaret konur. Önceden kalmış yedek
+        dosyası ezilmez (en eski yedek en değerlisidir). Yazılamazsa işaret konmaz (sonraki
+        açılışta yeniden denenir); hiçbir hata açılışı durdurmaz."""
+        try:
+            st = self._settings()
+            try:
+                if st.value(self._BACKUP_FLAG, False, type=bool):
+                    return
+            except Exception:
+                pass                    # bozuk işaret: yedek yeniden denenir
+            keys = [k for k in st.allKeys() if k != self._BACKUP_FLAG]
+            if keys:
+                data = {}
+                for k in keys:
+                    try:
+                        data[k] = self._json_value(st.value(k))
+                    except Exception:
+                        data[k] = None
+                path = self._backup_path()
+                if not path.exists():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    doc = {"created": datetime.datetime.now().isoformat(timespec="seconds"),
+                           "app_version": APP_VERSION, "keys": data}
+                    tmp = path.with_name(path.name + ".tmp")
+                    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1),
+                                   encoding="utf-8")
+                    os.replace(tmp, path)
+            st.setValue(self._BACKUP_FLAG, True)
+            st.sync()
+        except Exception:
+            pass
 
     @staticmethod
     def _restore_bytes(restore, value):
@@ -934,6 +1488,7 @@ class MainWindow(QMainWindow):
         recj = self._text_value(st, "recipe")
         if not recj:
             return
+        self.recipe_target = None       # önceki ağacın adımı hedef kalmasın
         try:
             self.recipe = self._deserialize_recipe(json.loads(recj))
         except Exception:
@@ -1401,24 +1956,25 @@ class MainWindow(QMainWindow):
         name = cur.data(0, Qt.UserRole)
         if not name:
             return
-        # Araç seçimi reçete-düğüm düzenleme modundan çıkar
+        # Araç seçimi reçete-düğüm düzenleme modundan çıkar (ekleme hedefi KALIR)
+        self._note_hold = None
         self.current_step = None
         self.recipe_tree.blockSignals(True)
         self.recipe_tree.setCurrentItem(None)
         self.recipe_tree.blockSignals(False)
-        # girdi kutusunu tek-araç moduna döndür (reçete kaynağı, düzenlenebilir)
+        # girdi kutusunu tek-araç moduna döndür (reçete kaynağı, düzenlenebilir, kilitsiz)
         self._set_input_silent(self.recipe_src)
         self.current_op = self.registry.get(name)
-        self._set_label(self.op_title, self.current_op.name)
-        self.op_desc.setText(self.current_op.description or "")
         self.params.build(self.current_op)
         gkey = self._global_key_value()
         if gkey is not None:
             self.params.set_key(gkey)
-        if self._restore_params:               # yalnız açılışta: son oturumun parametreleri
+        # Açılışta son oturumun ya da "Tek araca dön"de adımın parametreleri
+        if self._restore_params:
             self.params.set_values(self._saved_values(self.current_op, self._restore_params))
         self._update_spiral_btn()
         self._chain_tab_order()
+        self._update_context()
         self._auto_run()
 
     def _chain_tab_order(self):
@@ -1452,7 +2008,7 @@ class MainWindow(QMainWindow):
         b = QPushButton("+")
         b.setFixedSize(20, 18)
         b.setFocusPolicy(Qt.NoFocus)        # 120+ "+" düğmesi Tab zincirine girmesin
-        b.setToolTip("Reçeteye ekle (seçili düğüme çocuk; yoksa kök)")
+        b.setToolTip(self._plus_tip)        # hedefi adıyla söyler (_update_target_ui)
         b.clicked.connect(lambda: self._add_to_recipe(name))
         return b
 
@@ -1481,19 +2037,24 @@ class MainWindow(QMainWindow):
         return {"op": op, "values": values, "input": "", "result": None,
                 "error": False, "children": [], "parent": parent}
 
-    def _add_to_recipe(self, name, as_child=True):
-        """Araç ekler. as_child=True ve bir düğüm seçiliyse ona ÇOCUK (dal) olarak,
-        aksi halde yeni KÖK adım olarak. Reçete her eklemeden sonra çalıştırılır."""
+    def _add_to_recipe(self, name, as_child=True, values=None):
+        """Araç ekler. as_child=True ve bir ekleme hedefi (recipe_target) varsa ona ÇOCUK (dal)
+        olarak, aksi halde yeni KÖK adım olarak. values verilirse yeni adım bu parametre
+        değerleriyle başlar (varsayılanların üstüne). Eklenen adım seçilir ve ekleme hedefi
+        olur; reçete her eklemeden sonra çalıştırılır."""
         op = self.registry.get(self._resolve_tool_name(name) or "")
         if op is None:
             self._say(f"Araç bulunamadı (ya da birden çok araç eşleşiyor): {name}", "warn")
             return
-        parent = self.current_step if (as_child and isinstance(self.current_step, dict)) else None
+        parent = self._valid_target() if as_child else None
         node = self._new_node(op, parent)
+        if isinstance(values, dict):
+            node["values"].update(self._compatible_values(op, values))
         if parent is None:
             self.recipe.append(node)
         else:
             parent["children"].append(node)
+        self.recipe_target = node
         # Seçim → _load_node → _run_recipe: ağaç burada (eşzamanlı, bir kez) çalışır.
         self._rebuild_recipe_tree(select=node)
         summary, failed = self._recipe_summary()
@@ -1506,10 +2067,60 @@ class MainWindow(QMainWindow):
         if not name:
             self._say("Önce üstteki kutudan bir araç seçin", "warn")
             return
-        if as_child and not isinstance(self.current_step, dict):
+        if as_child and self._valid_target() is None:
             self._say("Alt dal için önce ağaçtan bir düğüm seçin", "warn")
             return
         self._add_to_recipe(name, as_child=as_child)
+
+    # --- ekleme hedefi ---
+    def _valid_target(self):
+        """Ekleme hedefi hâlâ reçetede duruyorsa o adım; silinmiş ya da reçete değişmişse
+        hedef None'a çekilir."""
+        t = self.recipe_target
+        if isinstance(t, dict) and self._node_path(t) is not None:
+            return t
+        self.recipe_target = None
+        return None
+
+    def _clear_target(self, *_):
+        """"kök yap": ekleme hedefini kaldırır ('+' yeni kök adım ekler)."""
+        self.recipe_target = None
+        self._update_context()
+        self._say("Ekleme hedefi: kök — '+' yeni kök adım ekler")
+
+    def _update_target_ui(self, target):
+        """Ekleme hedefini gösteren her şey: seçicinin altındaki etiket ve "kök yap",
+        ağaçta kalın hedef öğesi, "⤷ Alt dal" etkinliği, araç satırlarındaki '+' ipucu."""
+        if target is None:
+            self._set_label(self.target_lbl, "Ekleme hedefi: kök")
+            self.target_root_btn.setVisible(False)
+            self.add_child_btn.setEnabled(False)
+            self.add_child_btn.setToolTip("Seçili aracı ekleme hedefinin ÇOCUĞU olarak ekler "
+                                          "(dallanma). Önce reçeteden bir adım seçin.")
+            tip = "Kök adım olarak ekle"
+        else:
+            tname = target["op"].name
+            self._set_label(self.target_lbl, f"Ekleme hedefi: «{tname}» altı")
+            self.target_root_btn.setVisible(True)
+            self.add_child_btn.setEnabled(True)
+            self.add_child_btn.setToolTip(f"Seçili aracı ekleme hedefinin («{tname}») ÇOCUĞU "
+                                          f"olarak ekler (dallanma)")
+            tip = f"«{tname}» altına ekle"
+        # Ağaçta hedef öğe kalın (ağaç yeniden kurulunca öğeler yenidir: _rebuild_recipe_tree)
+        item = self._item_for.get(id(target)) if target is not None else None
+        if item is not self._target_item:
+            for it, bold in ((self._target_item, False), (item, True)):
+                if it is not None:
+                    f = it.font(0); f.setBold(bold); it.setFont(0, f)
+            self._target_item = item
+        if tip != self._plus_tip:
+            self._plus_tip = tip
+            for i in range(self.tree.topLevelItemCount()):
+                top = self.tree.topLevelItem(i)
+                for j in range(top.childCount()):
+                    b = self.tree.itemWidget(top.child(j), 1)
+                    if b is not None:
+                        b.setToolTip(tip)
 
     def _node_label(self, node):
         res = node.get("result")
@@ -1524,6 +2135,7 @@ class MainWindow(QMainWindow):
         self.recipe_tree.clear()
         self._item_for = {}
         self._node_by_id = {}
+        self._target_item = None        # eski öğeler silindi (kalın hedef yeniden işaretlenir)
 
         def add(node, parent_item):
             it = QTreeWidgetItem([self._node_label(node)])
@@ -1544,6 +2156,7 @@ class MainWindow(QMainWindow):
         for root in self.recipe:
             add(root, None)
         self.recipe_tree.blockSignals(False)
+        self._update_context()          # yapı değişti: kırıntı yolu, adım sırası, hedef
         if select is not None and id(select) in self._item_for:
             self.recipe_tree.setCurrentItem(self._item_for[id(select)])
 
@@ -1562,14 +2175,13 @@ class MainWindow(QMainWindow):
         self.tree.blockSignals(True)
         self.tree.setCurrentItem(None)
         self.tree.blockSignals(False)
-        self.current_step = node
+        self.current_step = node        # → ekleme hedefi de bu adım
         self.current_op = node["op"]
-        self._set_label(self.op_title, f"Düğüm: {node['op'].name}")
-        self.op_desc.setText(node["op"].description or "")
         self.params.build(node["op"])
         self.params.set_values(node["values"])
         self._update_spiral_btn()
         self._chain_tab_order()
+        self._update_context()
         # Ağacı baştan çalıştır: ebeveyn sonuçları taze olsun, çocuk girdisi dolsun.
         self._run_recipe()
 
@@ -1584,31 +2196,76 @@ class MainWindow(QMainWindow):
             src = ""                # ebeveynin hata metni girdi gibi gösterilmez
         else:
             src = parent.get("result") or ""
-        self._set_input_silent(src, read_only=parent is not None)
+        self._set_input_silent(src, read_only=parent is not None,
+                               source_name=parent["op"].name if parent is not None else None)
         self.output.setPlainText(node.get("result") or "")
 
-    def _set_input_silent(self, text, read_only=False):
-        """Girdi kutusunu sinyal yaymadan (aracı/reçeteyi tetiklemeden) ayarlar. Sinyal
-        bloke olduğu için istatistik satırı elle tazelenir; girdiye yazan düğmeler yalnız
-        girdi düzenlenebilirken etkindir (çocuk düğümde girdi, ebeveynin çıktısıdır)."""
+    def _set_input_silent(self, text, read_only=False, source_name=None):
+        """Girdi kutusunu sinyal yaymadan (aracı/reçeteyi tetiklemeden) ayarlar ve kilidini
+        (_set_input_locked) uygular. Sinyal bloke olduğu için istatistik satırı elle tazelenir.
+        Girdinin sahibi (kaynak metin ya da başka bir adım) değiştiyse geri-al yığını sıfırlanır:
+        başka adımın metni Ctrl+Z ile reçete kaynağına sızmaz; aynı sahibin yeniden
+        eşitlenmesi (yazarken reçetenin çalışması) yığına dokunmaz."""
         self.input.blockSignals(True)
-        self.input.setReadOnly(read_only)
         if self.input.toPlainText() != text:
             self.input.setPlainText(text)
         self.input.blockSignals(False)
-        for b in self._input_writers:
-            b.setEnabled(not read_only)
+        cs = self.current_step
+        owner = id(cs) if isinstance(cs, dict) else None
+        if owner != self._input_owner:
+            self.input.document().clearUndoRedoStacks()
+            self._input_owner = owner
+        self._set_input_locked(read_only, source_name)
         self._in_stats_timer.start()
+
+    def _set_input_locked(self, locked, source_name=None):
+        """Girdi kilidi: alt adımda girdi üst adımın çıktısıdır. Kilitliyken salt okunur,
+        zemini soluk (palet Base = theme 'readonly_bg'), girdiye yazan eylemler devre dışı ve
+        ipuçları nedenini söyler; "Kaynağa git" görünür. Kilit kalkınca hepsi geri döner."""
+        locked = bool(locked)
+        self._input_locked = locked
+        self.input.setReadOnly(locked)
+        self._apply_input_palette()
+        tip = self._LOCKED_TIP + (f" («{source_name}»)" if source_name else "") + \
+            " — değiştirmek için «Kaynağa git»"
+        for wr, orig in self._writer_tips:
+            wr.setEnabled(not locked)
+            wr.setToolTip(tip if locked else orig)
+        self.act_goto_src.setVisible(locked)
+
+    def _apply_input_palette(self):
+        """Kilitli girdinin zemini (tema değişince yeniden); kilitsizken palet sıfırlanır."""
+        if self._input_locked:
+            pal = QPalette(self.input.palette())
+            pal.setColor(QPalette.Base, theme.color("readonly_bg"))
+            self.input.setPalette(pal)
+        else:
+            self.input.setPalette(QPalette())
+
+    def _goto_source(self, *_):
+        """"Kaynağa git": seçili adımın zincirindeki KÖK adımı seçer."""
+        node = self.current_step
+        if not isinstance(node, dict):
+            return
+        while node["parent"] is not None:
+            node = node["parent"]
+        self._select_step(node)
+
+    def _select_step(self, node):
+        """Adımı reçete ağacında seçer (→ _load_node)."""
+        it = self._item_for.get(id(node)) if isinstance(node, dict) else None
+        if it is not None:
+            self.recipe_tree.setCurrentItem(it)
 
     def _set_source_text(self, text):
         """Girdi kutusuna programatik yazan tüm yollar (BÜYÜK/küçük harf, boşluk sil, çıktıyı
-        girdiye taşı, temizle, Pano → Girdi) buradan geçer. Çocuk düğümde girdi kutusu
-        ebeveyn sonucunun salt-okunur aynasıdır: yazılan metin hiçbir yerde kullanılmayacağı
+        girdiye taşı, girdiyi temizle, Pano → Girdi) buradan geçer. Alt adımda girdi kutusu
+        üst adımın sonucunun salt-okunur aynasıdır: yazılan metin hiçbir yerde kullanılmayacağı
         için işlem reddedilir. Metin, geri-al yığını korunarak değiştirilir (Ctrl+Z).
         Yazıldıysa True döner."""
         if self.input.isReadOnly():
-            self._say("Bu düğümün girdisi ebeveyninin çıktısıdır (salt-okunur) — girdiyi "
-                      "değiştirmek için kök düğümü ya da soldan bir aracı seçin", "warn")
+            self._say("Bu girdi üst adımın çıktısıdır (salt-okunur) — girdiyi değiştirmek "
+                      "için «Kaynağa git» ya da soldan bir araç seçin", "warn")
             return False
         cur = QTextCursor(self.input.document())
         cur.beginEditBlock()
@@ -1618,12 +2275,34 @@ class MainWindow(QMainWindow):
         return True
 
     def _pin_to_input(self, text):
+        """Pano → "Girdiye". Alt adımda girdi kilitlidir: sessizce reddetmek yerine reçete
+        kaynağının değiştirilip değiştirilmeyeceğini sorar (Evet → kaynak değişir, reçete
+        yeniden çalışır, seçili adım aynı kalır). Kök adımda ve tek-araçta girdi geri
+        alınabilir biçimde değişir."""
+        node = self.current_step
+        if isinstance(node, dict) and node["parent"] is not None:
+            if len(text) <= 120 and "\n" not in text:
+                what = f"«{text}» ile"
+            else:
+                what = f"pano maddesiyle ({len(text)} karakter, {text.count(chr(10)) + 1} satır)"
+            if not self._ask("Reçete kaynağı",
+                             f"Bu adımın girdisi üst adımın çıktısıdır.\n\n"
+                             f"Reçete kaynağı {what} değiştirilsin mi?"):
+                return
+            self.recipe_src = text
+            self._run_recipe()          # seçili adım aynı kalır (_sync_node_view)
+            self._say("Reçete kaynağı pano maddesiyle değiştirildi")
+            return
         if self._set_source_text(text):
             self._say("Pano maddesi girdiye aktarıldı (Ctrl+Z geri alır)")
 
-    def _clear_io(self, *_):
-        if self._set_source_text(""):
-            self.output.clear()
+    def _clear_input(self, *_):
+        """"Girdiyi temizle" (geri alınabilir: Ctrl+Z)."""
+        self._set_source_text("")
+
+    def _clear_output(self, *_):
+        """"Çıktıyı temizle": yalnız çıktı kutusu."""
+        self.output.clear()
 
     def _on_input_changed(self):
         # Girdi kutusu yalnız KÖK bağlamında reçete kaynağıdır (çocuk düğümde salt-okunur).
@@ -1669,6 +2348,9 @@ class MainWindow(QMainWindow):
             self.current_step["values"] = self.params.values()
             self._run_recipe()
         else:
+            if self._note_hold is not None:     # "Tek araca dön"den sonra değer değişti:
+                self._note_hold = None          # not yeniden önerilir
+                self._update_context()
             self._auto_run()
 
     def _move_node(self, delta):
@@ -1715,13 +2397,174 @@ class MainWindow(QMainWindow):
         self.current_step = None
         self._set_input_silent(self.recipe_src)
         if was_node:
-            # Orta panel artık var olmayan/seçili olmayan düğümü göstermesin: başlık 'Düğüm: X'
-            # ve parametreleri kalırsa, parametre değişimi o aracı tek-araç gibi çalıştırırdı.
+            # Orta panel artık var olmayan/seçili olmayan düğümü göstermesin: başlıkta adım ve
+            # parametreleri kalırsa, parametre değişimi o aracı tek-araç gibi çalıştırırdı.
             self.current_op = None
-            self._set_label(self.op_title, "Araç seçilmedi")
-            self.op_desc.setText("")
             self.params.reset()
             self._update_spiral_btn()
+        self._update_context()
+
+    def _leave_step(self):
+        """Esc: adım seçimini kaldırır ve adım modundan çıkar (_exit_node_mode). Araç açılmaz,
+        reçete değişmez."""
+        if not isinstance(self.current_step, dict):
+            return
+        self.recipe_tree.blockSignals(True)
+        self.recipe_tree.setCurrentItem(None)
+        self.recipe_tree.clearSelection()
+        self.recipe_tree.blockSignals(False)
+        self._exit_node_mode()
+        # Çıktı artık reçeteye aittir (araç seçili değil): kutuda adımın bayat sonucu kalmasın,
+        # yaprak yazılır (_step_remove ile aynı yol)
+        if self.recipe:
+            self._run_recipe()
+        else:
+            self.output.clear()
+        self._say("Adım modundan çıkıldı")
+
+    @staticmethod
+    def _is_text_editor(w):
+        """Odaktaki widget düzenlenebilir bir metin/sayı alanı mı? (Esc orada bir şey yapmaz.)"""
+        if isinstance(w, QLineEdit):
+            return not w.isReadOnly()
+        if isinstance(w, (QPlainTextEdit, QTextEdit)):
+            return not w.isReadOnly()
+        if isinstance(w, QAbstractSpinBox):
+            return not w.isReadOnly()
+        if isinstance(w, QComboBox):
+            return w.isEditable()
+        return False
+
+    def _on_escape(self):
+        """Pencere düzeyindeki tek Esc eylemi: arama kutusu odakta ve doluysa aramayı temizler;
+        değilse ve odak düzenlenebilir bir metin alanında DEĞİLSE adım modundan çıkar."""
+        fw = QApplication.focusWidget()
+        if fw is self.search:
+            if self.search.text():
+                self.search.clear()
+            return
+        if self._is_text_editor(fw):
+            return
+        self._leave_step()
+
+    def _back_to_tool(self, *_):
+        """"Tek araca dön": adım modundan çıkar ve AYNI aracı, adımın o anki parametre
+        değerleriyle, kaynak metin üzerinde tek-araç olarak açar. Adım ve reçete değişmez."""
+        node = self.current_step
+        if not isinstance(node, dict):
+            return
+        name = node["op"].name
+        self._restore_params = dict(node["values"])
+        try:
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(None)      # aynı araç öğesi seçiliyse de yeniden seçilsin
+            self.tree.blockSignals(False)
+            self._select_tool_by_name(name)     # → _on_select (parametreler: _restore_params)
+        finally:
+            self._restore_params = None
+        if self.current_step is None and self.current_op is node["op"]:
+            # Not, adımı kendi çıktısına yeniden uygulamayı hemen önermesin (_update_context)
+            self._note_hold = (node["op"], self._valid_target())
+            self._update_context()
+            self._say(f"Tek araç: {name} (adımın parametreleriyle) — reçete değişmedi")
+
+    def _on_context_link(self, href):
+        """Bağlam şeridindeki satır içi notun bağlantısı."""
+        if href == "add-child" and self.current_op is not None \
+                and not isinstance(self.current_step, dict) and self._valid_target() is not None:
+            self._add_to_recipe(self.current_op.name, as_child=True, values=self.params.values())
+
+    # ---------------------------------------------------------- bağlam şeridi
+    def _chain(self, node):
+        """Kökten bu adıma kadar adımlar."""
+        chain = []
+        while isinstance(node, dict):
+            chain.append(node)
+            node = node["parent"]
+        return chain[::-1]
+
+    def _all_nodes(self):
+        """Tüm adımlar, derinlik-öncelikli (önce ebeveyn) sırayla."""
+        out, stack = [], list(reversed(self.recipe))
+        while stack:
+            n = stack.pop()
+            out.append(n)
+            stack.extend(reversed(n["children"]))
+        return out
+
+    def _fill_crumbs(self, chain):
+        """Kırıntı yolunu yeniden kurar: "Reçete › ROT13 › Atbash"; her adım tıklanabilir,
+        seçili adım kalın; sığmazsa baştan kısalır (_Crumbs)."""
+        acts = self.crumb_bar.set_path(
+            "Reçete",
+            [(n["op"].name, f"«{n['op'].name}» adımını seç",
+              (lambda nd=n: self._select_step(nd))) for n in chain])
+        self._crumb_actions = list(zip(acts, chain))
+
+    def _update_context(self):
+        """Mod, kaynak ve sahipliği gösteren her şeyi TEK yerden yazar: bağlam şeridi (rozet,
+        başlık / kırıntı yolu, açıklama, "Tek araca dön", satır içi not), Girdi ve Çıktı
+        kutularının başlıkları, durum çubuğundaki kalıcı mod rozeti ve ekleme hedefi."""
+        if not hasattr(self, "mode_status"):
+            return                      # arayüz henüz kuruluyor
+        node = self.current_step if isinstance(self.current_step, dict) else None
+        op = self.current_op
+        target = self._valid_target()
+        if node is not None:
+            chain = self._chain(node)
+            names = [n["op"].name for n in chain]
+            badge = "REÇETE ADIMI"
+            title = "Reçete › " + " › ".join(names)
+            parent = node["parent"]
+            # Kilit uyarısı başta: dar alanda başlığın kesilen kısmı adın sonu olur, uyarı değil
+            in_title = ("Girdi — reçete kaynağı" if parent is None
+                        else f"Girdi (salt okunur) ← «{parent['op'].name}» çıktısı")
+            out_title = f"Çıktı — adım: {node['op'].name}"
+            order = self._all_nodes()
+            k = next((i for i, n in enumerate(order) if n is node), 0) + 1
+            status = f"Reçete adımı {k}/{len(order)}"
+            self._fill_crumbs(chain)
+        elif op is not None:
+            badge, title = "TEK ARAÇ", op.name
+            in_title, out_title, status = "Girdi", f"Çıktı — {op.name}", "Tek araç"
+        else:
+            badge = "ARAÇ SEÇİLMEDİ"
+            title = "Soldan bir araç ya da reçeteden bir adım seçin"
+            in_title, out_title, status = "Girdi", "Çıktı", "Araç seçilmedi"
+        self.mode_badge.setText(badge)
+        self._set_label(self.op_title, title)
+        self.op_title.setVisible(node is None)
+        self.crumb_bar.setVisible(node is not None)
+        self.back_btn.setVisible(node is not None)
+        desc = (op.description or "") if op is not None else ""
+        self.op_desc.setText(desc)
+        # Not yalnız tek-araçta ve hedef varken. Yalnız "Tek araca dön"den hemen sonra (araç
+        # ve hedef aynı adım, parametre henüz değişmemiş) not, adımı kendi çıktısına yeniden
+        # uygulamayı önermez; aynı aracı bilerek hedefin altına eklemek (ör. ikinci kez
+        # Base64 çöz) için not başka her durumda görünür.
+        hold = self._note_hold
+        note = node is None and op is not None and target is not None \
+            and not (hold is not None and hold[0] is op and hold[1] is target)
+        if note:
+            self.ctx_note.set_note(
+                "add-child", "Alt adım olarak ekle",
+                f" — bu aracı «{target['op'].name}» çıktısına uygular. Girdi = kaynak metin.",
+                theme.css("link"),
+                f"«{op.name}» aracını şu anki parametreleriyle «{target['op'].name}» adımının "
+                f"altına ekler. Şu an girdi = kaynak metin.",
+                extra=desc)
+        self.ctx_note.setVisible(note)
+        # Açıklama satırı yerini hep korur (boşken de): şerit yüksekliği araçtan araca ve
+        # moddan moda oynamaz. Not varsa açıklamanın YERİNE o satıra çıkar; açıklama notun
+        # ipucunda ve sağ tık menüsünde durur.
+        self.op_desc.setVisible(not note)
+        self._ctx_row.setMinimumHeight(max(
+            self.op_title.sizeHint().height(), self.crumb_bar.sizeHint().height(),
+            self.back_btn.sizeHint().height(), self.mode_badge.sizeHint().height()))
+        self.in_box.setTitle(in_title)
+        self.out_box.setTitle(out_title)
+        self.mode_status.setText(status)
+        self._update_target_ui(target)
 
     def _output_is_recipe(self):
         """Çıktı kutusu reçeteye mi ait? (düğüm seçili ya da hiçbir araç seçili değil)"""
@@ -1785,10 +2628,12 @@ class MainWindow(QMainWindow):
         self._say("Reçete boşaltıldı")
 
     def _run_recipe(self, *_, update_output=True, rich_node=None):
-        """Tüm ağacı baştan çalıştırır. update_output=False (yalnız anahtar sözcükle): düğüm
-        sonuçları ve ağaç etiketleri tazelenir ama tek-araç modunda çıktı kutusu ile durum
-        çubuğu seçili araca ait kalır. rich_node verilirse o düğümün zengin (rich) sonucu
-        aynı hesaptan üretilip döndürülür (üretilemediyse None)."""
+        """Tüm ağacı baştan çalıştırır. Çıktı kutusuna yalnız başlığında adı yazan yazar:
+        adım modunda seçili adımın sonucu, hiçbir araç seçili değilken ilk-çocuk zincirinin
+        yaprağı; tek-araç modunda reçete YALNIZ ağaç etiketlerini günceller (çıktı araca
+        aittir). update_output=False (yalnız anahtar sözcükle): ayrıca durum çubuğu da seçili
+        araca ait kalır (yazım sırasında reçete iletisi yazılmaz). rich_node verilirse o
+        düğümün zengin (rich) sonucu aynı hesaptan üretilip döndürülür (üretilemediyse None)."""
         self._recipe_timer.stop()       # bekleyen gecikmeli çalıştırma artık gereksiz
         if not self.recipe:
             if update_output:
@@ -1824,16 +2669,17 @@ class MainWindow(QMainWindow):
         self._update_tree_labels()
         if isinstance(self.current_step, dict):
             self._sync_node_view()
-        elif update_output:
-            # İlk-çocuk zincirinin yaprağı; zincirde hata varsa hata metni gösterilir
+        elif not update_output:
+            return rich_state[0]
+        elif self.current_op is None:
+            # Araç seçili değil: çıktı reçeteye aittir — ilk-çocuk zincirinin yaprağı; zincirde
+            # hata varsa hata metni gösterilir
             n = self.recipe[0]
             while n["children"] and not n.get("error"):
                 n = n["children"][0]
             self.output.setPlainText(n.get("result") or "")
-        else:
-            return rich_state[0]
-        # Yalnız çıktısı reçeteye ait çalıştırmalar buraya gelir (reçete eylemi, düğüm modu ya
-        # da araç seçili değilken yazım); tek-araç modunda araç iletisi ezilmez (yukarıdaki return).
+        # Reçete eylemleri (Yenile, ekle, taşı…), adım modu ve araç seçili değilken yazım buraya
+        # gelir; yazım sırasında tek-araç iletisi ezilmez (yukarıdaki return).
         msg, failed = self._recipe_summary()
         self._say(msg, "err" if failed else "info")
         return rich_state[0]

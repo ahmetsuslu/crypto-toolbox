@@ -160,7 +160,7 @@ class MainToolbarTest(_Base):
         self.assertLess(menus.index("Araç"), menus.index("Görünüm"))
         acts = self.w.tool_menu.actions()
         for a in (self.w.act_run, self.w.act_live, self.w.act_brute, self.w.act_swap,
-                  self.w.act_pin_out, self.w.act_copy, self.w.act_clear):
+                  self.w.act_pin_out, self.w.act_copy, self.w.act_clear, self.w.act_clear_out):
             self.assertIn(a, acts)
 
     def test_old_names_live_in_the_toolbar(self):
@@ -214,11 +214,14 @@ class OutputStripTest(_Base):
         self.assertIsInstance(bar, QToolBar)
         lay = self.w.output.parentWidget().layout()
         self.assertLess(lay.indexOf(bar), lay.indexOf(self.w.output))
-        for b in (self.w.swap_btn, self.w.pin_out_btn, self.w.copy_btn, self.w.clear_btn):
+        # UX planı Aşama 2: tek "Temizle" ikiye bölündü — şeritte "Çıktıyı temizle", girdi
+        # satırında "Girdiyi temizle" (clear_btn)
+        for b in (self.w.swap_btn, self.w.pin_out_btn, self.w.copy_btn, self.w.clear_out_btn):
             self.assertIs(b.parentWidget(), bar)
             self.assertTrue(b.isEnabled())
         self.assertEqual([a.text() for a in bar.actions()],
-                         ["⇅ Çıktıyı girdiye taşı", "📌 Çıktıyı panoya", "⧉ Çıktıyı kopyala", "Temizle"])
+                         ["⇅ Çıktıyı girdiye taşı", "📌 Çıktıyı panoya", "⧉ Çıktıyı kopyala",
+                          "Çıktıyı temizle"])
 
     def test_strip_buttons_still_work(self):
         self.w.input.setPlainText("Hello")
@@ -231,8 +234,9 @@ class OutputStripTest(_Base):
         cb.return_value.setText.assert_called_once()
         self.w.pin_out_btn.click()
         self.assertIn(self.w.output.toPlainText(), self.w.pinboard.all_texts())
-        self.w.clear_btn.click()
+        self.w.clear_btn.click()                    # "Girdiyi temizle"
         self.assertEqual(self.w.input.toPlainText(), "")
+        self.w.clear_out_btn.click()                # "Çıktıyı temizle"
         self.assertEqual(self.w.output.toPlainText(), "")
 
     def test_input_writers_disabled_in_child_node(self):
@@ -287,7 +291,7 @@ class HiddenMinimumSourcesTest(_Base):
         self.assertIn("14 karakter", self.w.in_stats.toolTip())
         root = self.add("Atbash")
         self.select_node(root)
-        self.assertEqual(self.w.op_title.toolTip(), "Düğüm: Atbash")
+        self.assertEqual(self.w.op_title.toolTip(), "Reçete › Atbash")
 
     def test_narrow_stats_show_whole_parts_only(self):
         self.show()                                 # yeniden boyut olayı görünür etikette gelir
@@ -313,6 +317,7 @@ class HiddenMinimumSourcesTest(_Base):
             self.assertEqual(lbl.toolTip(), full)
 
     def test_description_is_at_most_two_lines(self):
+        # UX planı Aşama 2: açıklama tek satır (iki satır sınırını da karşılar)
         self.show()
         self.w._select_tool_by_name("★ Otomatik analiz (Magic)")
         d = self.w.op_desc
@@ -888,13 +893,30 @@ class OldNamesClickableTest(_Base):
     """K11: test altyapısının ve kullanıcının alıştığı adlar çözülür ve tıklanabilir."""
 
     NAMES = ("run_btn", "brute_btn", "swap_btn", "pin_out_btn", "copy_btn", "clear_btn",
+             "clear_out_btn",
              "spiral_btn", "recipe_run", "recipe_clear", "step_del", "step_up", "step_down",
              "add_root_btn", "add_child_btn", "to_upper_btn", "to_lower_btn", "strip_ws_btn",
-             "pin_in_btn", "reset_btn")
+             "pin_in_btn", "reset_btn", "target_root_btn")
 
     def test_names_resolve_and_click(self):
         from PySide6.QtWidgets import QMessageBox
+        # UX planı Aşama 2: "⤷ Alt dal" ekleme hedefi yokken kapalıdır; "Kaynağa git",
+        # "Tek araca dön" ve "kök yap" yalnız ilgili modda görünür — hepsi o moda getirilir.
+        self.w.input.setPlainText("Hello")
+        self.w._add_to_recipe("ROT13", as_child=False)
+        self.w._add_to_recipe("Atbash", as_child=True)
+        _env.pump(20)
+        self.assertTrue(self.w.act_goto_src.isVisible())
+        self.assertFalse(self.w.back_btn.isHidden())
+        for n in ("goto_src_btn", "back_btn"):     # yalnız adım modunda görünenler
+            b = getattr(self.w, n)
+            self.assertTrue(callable(getattr(b, "click", None)), n)
+            self.assertTrue(b.isEnabled(), n)
+            b.click()
+            _env.pump(5)
+        self.assertIsNone(self.w.current_step, "kök adım → Tek araca dön")
         self.w._select_tool_by_name("ROT13")
+        self.assertFalse(self.w.target_root_btn.isHidden())
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No), \
                 mock.patch.object(QApplication, "clipboard"):
             for n in self.NAMES:

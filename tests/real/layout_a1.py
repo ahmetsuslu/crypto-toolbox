@@ -80,11 +80,11 @@ class MinimumWidthTest(unittest.TestCase):
         real_w, long_w, short_w = self.labels_min_width()
         self.assertEqual((real_w, long_w), (short_w, short_w),
                          "araç modu: başlık/istatistik asgariyi değiştirmemeli")
-        # Düğüm modu: başlık 'Düğüm: …'
+        # Adım modu: başlık kırıntı yolu metni 'Reçete › …' (UX planı Aşama 2)
         self.w.recipe_pick.setCurrentText(name)
         self.w._add_picked(as_child=False)
         _env.pump(50)
-        self.assertTrue(self.w.op_title.text().startswith("Düğüm: "))
+        self.assertTrue(self.w.op_title.text().startswith("Reçete › "))
         real_w, long_w, short_w = self.labels_min_width()
         self.assertEqual((real_w, long_w), (short_w, short_w),
                          "düğüm modu: başlık asgariyi değiştirmemeli")

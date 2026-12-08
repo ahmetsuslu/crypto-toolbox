@@ -36,6 +36,12 @@ class ThemeRolesTest(unittest.TestCase):
                     # zemin rolü, temanın metin kutusu zemininden ayırt edilebilir olmalı
                     self.assertNotEqual(QColor(bg).name(), QColor(theme.BACKGROUNDS[name][0]).name())
 
+    def test_readonly_background_is_distinguishable_from_text_box(self):
+        # Kilitli (salt-okunur) girdi, normal metin kutusundan gözle ayırt edilebilmeli
+        for name, bgs in (("light", theme.LIGHT_BG), ("dark", theme.DARK_BG)):
+            with self.subTest(theme=name):
+                self.assertGreaterEqual(theme.contrast(bgs["readonly_bg"], theme.BACKGROUNDS[name][0]), 1.25)
+
     def test_css_and_color_follow_requested_theme(self):
         for role in theme.ROLES + theme.BG_ROLES:
             for dark in (False, True):

@@ -161,12 +161,18 @@ class SingleToolVsRecipeTest(_Base):
         _env.pump(DEBOUNCE)
         self.assertEqual(self.w.output.toPlainText(), "Hello")
 
-    def test_recipe_run_button_still_writes_recipe_output(self):
+    def test_recipe_run_button_refreshes_recipe_but_output_stays_with_tool(self):
+        # UX planı Aşama 2: tek-araç modunda reçete YALNIZ ağaç etiketlerini günceller; çıktı
+        # başlığında adı yazan araca (ROT13) aittir. Reçete sonucu adım seçilince görünür.
         self._setup(live=False)
         self.w.recipe_run.click()
         _env.pump(20)
-        self.assertEqual(self.w.output.toPlainText(), "Svool")
+        self.assertEqual(self.w.output.toPlainText(), "Uryyb")
+        self.assertEqual(self.root["result"], "Svool")
+        self.assertIn("Svool", self.w._item_for[id(self.root)].text(0))
         self.assertEqual(self.w.statusBar().currentMessage(), "Reçete: 1 adım")
+        self.select_node(self.root)
+        self.assertEqual(self.w.output.toPlainText(), "Svool")
 
     def test_node_selected_after_stale_input_is_fresh(self):
         self._setup(live=False)
@@ -635,7 +641,8 @@ class FavoriteToggleTest(_Base):
         self.assertIs(self.w.current_step, child)
         self.assertIsNotNone(self.w.recipe_tree.currentItem())
         self.assertTrue(self.w.input.isReadOnly())
-        self.assertTrue(self.w.op_title.text().startswith("Düğüm"))
+        self.assertEqual(self.w.mode_badge.text(), "REÇETE ADIMI")
+        self.assertEqual(self.w.op_title.text(), "Reçete › Vigenère › MD5")
         self.assertIsNone(self.w.tree.currentItem())
 
 
@@ -800,12 +807,16 @@ class ChildNodeInputGuardTest(_Base):
         self._assert_untouched()
         self.assertIn("salt-okunur", self.w.statusBar().currentMessage())
 
-    def test_pinboard_to_input_is_rejected_in_child_node(self):
-        self.w.statusBar().showMessage("önceki")
-        self.w.pinboard.send_to_input.emit("PINNED")
+    def test_pinboard_to_input_is_not_silent_in_child_node(self):
+        # UX planı Aşama 2: reddetmek yerine reçete kaynağının değişip değişmeyeceğini sorar;
+        # Hayır → hiçbir şey değişmez (Evet yolu: tests/test_modes.py).
+        from unittest import mock
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
+            self.w.pinboard.send_to_input.emit("PINNED")
         _env.pump(DEBOUNCE)
+        self.assertEqual(q.call_count, 1)
         self._assert_untouched()
-        self.assertIn("salt-okunur", self.w.statusBar().currentMessage())
 
     def test_pinboard_to_input_updates_recipe_source_in_root_node(self):
         self.select_node(self.root)
@@ -932,7 +943,8 @@ class ExitNodeModeTest(_Base):
     def _assert_no_tool(self):
         self.assertIsNone(self.w.current_step)
         self.assertIsNone(self.w.current_op)
-        self.assertEqual(self.w.op_title.text(), "Araç seçilmedi")
+        self.assertEqual(self.w.mode_badge.text(), "ARAÇ SEÇİLMEDİ")
+        self.assertEqual(self.w.op_title.text(), "Soldan bir araç ya da reçeteden bir adım seçin")
         self.assertEqual(self.w.op_desc.text(), "")
         self.assertEqual(self.w.params.values(), {})
         self.assertFalse(self.w.input.isReadOnly())
@@ -941,7 +953,7 @@ class ExitNodeModeTest(_Base):
         root = self.add("ROT13")
         child = self.add("Vigenère", root)
         self.select_node(child)
-        self.assertEqual(self.w.op_title.text(), "Düğüm: Vigenère")
+        self.assertEqual(self.w.op_title.text(), "Reçete › ROT13 › Vigenère")
         self.w._step_remove()
         _env.pump(20)
         self._assert_no_tool()
@@ -1088,7 +1100,7 @@ class PersistenceRobustnessTest(_Base):
         self.reopen()
         node = self.w.recipe[0]["children"][0]
         self.assertIs(self.w.current_step, node, "kapanıştaki düğüm yeniden seçilmeli")
-        self.assertEqual(self.w.op_title.text(), "Düğüm: Vigenère")
+        self.assertEqual(self.w.op_title.text(), "Reçete › Atbash › Vigenère")
         self.assertEqual(self.field("key").text(), "NODEKEY")
         self.assertTrue(self.w.input.isReadOnly())
         self.assertEqual(self.w.input.toPlainText(), "svool")

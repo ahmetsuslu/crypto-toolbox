@@ -163,6 +163,7 @@ saklar. Anahtar/parola alanları maskelenmez ve kalıcılıktan hariç tutulmaz;
 |---|---|
 | Pencere/bölme durumu, Canlı ve genel anahtar kutusu, **genel anahtar metni**, son araç ve **son aracın parametreleri** (anahtar/parola dahil), seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
 | Pano maddeleri ve notları | `%USERPROFILE%\.crypto_toolbox\pinboard.json` (bozuk dosya bulunursa aynı klasörde `pinboard.json.bak` / zaman damgalı `.bak` yedeği bırakılır; "Panoyu boşalt…" da silmeden önce aynı yedeği alır) |
+| İlk açılışta (v1.27.0 ve sonrası) bir kez alınan ayar yedeği — yukarıdaki kayıt defteri değerlerinin kopyası, anahtar/parola içerebilir | `%USERPROFILE%\.crypto_toolbox\settings_backup.json` (taşınabilir kipte o klasörde; silinmesi güvenlidir) |
 | Beklenmeyen hata dökümleri (girdi/anahtar parçaları içerebilir) | `%USERPROFILE%\.crypto_toolbox\error.log` (1 MB'ı aşınca `error.log.old`) |
 
 Girdi, çıktı ve reçete kaynağı metni 500 000 karakteri aşarsa kaydedilmez.
