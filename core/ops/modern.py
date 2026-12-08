@@ -7,6 +7,7 @@ kurulum uyarısı verir.
 from __future__ import annotations
 
 import hashlib
+from types import MappingProxyType
 
 from ..operation import Operation, Param
 from ..util import to_bytes, from_bytes, BYTE_INPUT_FORMATS, BYTE_OUTPUT_FORMATS
@@ -30,81 +31,205 @@ def _need():
             "python -m pip install pycryptodome  (" + _ERR + ")")
 
 
+#: Giriş/çıkış formatını yöne göre seçen seçenek (arayüz varsayılanı)
+AUTO = "Oto (yöne göre)"
+_ZERO_NOTE = ("Boş bırakılırsa tamamı sıfır değer kullanılır "
+              "(çözmede 'IV=0' denemesi için; gerçek şifrelemede güvenli değildir).")
+
 DIR = Param("direction", "Yön", "choice", default="Decrypt", choices=["Encrypt", "Decrypt"])
+# Akış şifreleri: ad aynı ('direction'), yalnız açıklama farklı
+DIR_STREAM = Param("direction", "Yön", "choice", default="Decrypt", choices=["Encrypt", "Decrypt"],
+                   help="Akış şifresinde şifreleme ve çözme aynı işlemdir; yön sonucu değiştirmez, "
+                        "yalnızca 'Oto' giriş/çıkış formatını belirler.")
 KEYFMT = Param("key_fmt", "Anahtar formatı", "choice", default="UTF-8",
                choices=["UTF-8", "Hex", "Base64"])
 IVFMT = Param("iv_fmt", "IV formatı", "choice", default="Hex", choices=["Hex", "UTF-8", "Base64"])
-OUT = Param("out_fmt", "Çıkış formatı", "choice", default="Base64", choices=BYTE_OUTPUT_FORMATS)
+OUT = Param("out_fmt", "Çıkış formatı", "choice", default=AUTO, choices=[AUTO] + BYTE_OUTPUT_FORMATS,
+            help="Oto: Encrypt → Base64; Decrypt → UTF-8 (geçerli UTF-8 değilse Hex).")
 
 
-def _key(example):
+def _key(example, sizes=""):
     return Param("key", "Anahtar", "text", default=example, placeholder=example,
-                 help="Anahtar, 'Anahtar formatı' seçimine göre yorumlanır.")
+                 help="Anahtar, 'Anahtar formatı' seçimine göre yorumlanır. UTF-8: her karakter "
+                      "1 bayt (ASCII) sayılır; hex anahtar yapıştırıyorsanız formatı Hex yapın "
+                      "(32 haneli hex UTF-8 bırakılırsa 16 değil 32 baytlık anahtar olur)."
+                      + (" " + sizes if sizes else ""))
 
 
 def _iv(example):
     return Param("iv", "IV / Nonce", "text", default=example, placeholder=example,
-                 help="CBC/CFB/OFB modlarında gerekli; ECB'de yok sayılır.")
+                 help="CBC/CFB/CFB8/OFB: IV (blok boyu kadar). CTR: tam blok başlangıç sayacı "
+                      "(blok boyu kadar; OpenSSL -iv ile aynı). GCM: nonce (genelde 12 bayt). "
+                      "ECB'de yok sayılır. " + _ZERO_NOTE)
 
 
 def _in():
-    return Param("in_fmt", "Giriş formatı", "choice", default="UTF-8", choices=BYTE_INPUT_FORMATS,
-                 help="Çözerken (Decrypt) şifreli metin genelde Base64 veya Hex'tir.")
+    return Param("in_fmt", "Giriş formatı", "choice", default=AUTO, choices=[AUTO] + BYTE_INPUT_FORMATS,
+                 help="Oto: Encrypt → UTF-8; Decrypt → girdi tümüyle geçerli Hex ise Hex, değilse Base64 "
+                      "(ikisi de değilse hata). Çözerken (Decrypt) şifreli metin genelde Base64 veya Hex'tir. "
+                      "Dikkat: yalnız 0-9 / a-f hanelerinden oluşan kısa bir Base64 metni (ör. '1c29') "
+                      "ya da '0x' ile başlayıp hex haneleriyle süren kısa bir Base64 metni (ör. '0xe0') "
+                      "Oto'da Hex sayılır; böyle bir girdiyi çözerken formatı elle Base64 seçin.")
+
+
+_B64_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+
+
+def _looks_hex(data):
+    """Metin tümüyle geçerli Hex mi (Hex ayrıştırıcısı kabul ediyor ve en az bir bayt veriyor mu)?"""
+    try:
+        return bool(to_bytes(data, "Hex"))
+    except Exception:
+        return False
+
+
+def _read(data, p, encrypt):
+    """Girdiyi 'in_fmt'e göre bayta çevirir. Anahtar yoksa eski varsayılan (UTF-8) geçerlidir."""
+    fmt = p.get("in_fmt", "UTF-8")
+    if fmt != AUTO:
+        return to_bytes(data, fmt)
+    if encrypt:
+        return to_bytes(data, "UTF-8")
+    if _looks_hex(data):
+        return to_bytes(data, "Hex")
+    # Base64 (URL-güvenli alfabe ve satır sonları dahil); başka karakter varsa şifreli metin değildir
+    b64 = "".join(data.split()).replace("-", "+").replace("_", "/")
+    try:
+        if not set(b64) <= _B64_CHARS:
+            raise ValueError(b64)
+        return to_bytes(b64, "Base64")
+    except Exception:
+        raise ValueError(
+            "Girdi geçerli Hex ya da Base64 değil. Decrypt şifreli metin bekler; düz metni "
+            "şifrelemek için Yön'ü Encrypt yapın ya da 'Giriş formatı'nı elle seçin.") from None
+
+
+def _write(b, p, encrypt):
+    """Sonucu 'out_fmt'e göre metne çevirir. Anahtar yoksa eski varsayılan (Base64) geçerlidir."""
+    fmt = p.get("out_fmt", "Base64")
+    if fmt == AUTO:
+        if encrypt:
+            fmt = "Base64"
+        else:
+            try:
+                return b.decode("utf-8")
+            except UnicodeDecodeError:
+                fmt = "Hex"
+    return from_bytes(b, fmt)
+
+
+def _iv_bytes(text, fmt, default):
+    """IV/nonce metnini bayta çevirir; boş alan → `default` (tamamı sıfır).
+
+    Hex/Base64'te yalnız boşluk içeren alan da boş sayılır (UTF-8'de boşluk veridir)."""
+    text = text or ""
+    if not text or (fmt != "UTF-8" and not text.strip()):
+        return default
+    return to_bytes(text, fmt)
+
+
+#: Dolgu denetimi: arayüz varsayılanı açık; run() içinde anahtar yoksa kapalı (eski davranış)
+#: Bu parametre eklenmeden önce kaydedilmiş reçete düğümlerinde / son araç parametrelerinde
+#: anahtar yoktur; arayüz eksik anahtarı params() varsayılanıyla (True) değil, aracın
+#: `legacy_defaults` eşlemesindeki eski davranış değeriyle doldurmalıdır.
+#: Eşleme birden çok araçta paylaşılır; yerinde değiştirilmesin diye salt-okunurdur.
+_LEGACY_DEFAULTS = MappingProxyType({"strict_pad": False})
+STRICT = Param("strict_pad", "Dolgu geçersizse hata ver", "bool", default=True,
+               help="Çözmede PKCS7 dolgusu geçersizse (yanlış anahtar/parola/IV/mod'un en ucuz "
+                    "işareti) hata verir. Kapatılırsa ham çözülmüş bloklar olduğu gibi gösterilir.")
 
 
 class _BlockCipher(Operation):
     category = "Modern şifreler"
     _mod = None
-    _modes = ["ECB", "CBC", "CFB", "OFB", "CTR"]
+    _modes = ["ECB", "CBC", "CFB", "CFB8", "OFB", "CTR"]
     _block = 16
     key_example = ""
+    key_sizes = ""
     iv_example = ""
+    #: Kayıtta bulunmayan parametreler için eski davranış değerleri (bkz. STRICT)
+    legacy_defaults = _LEGACY_DEFAULTS
 
     def params(self):
-        return [DIR, _key(self.key_example), KEYFMT,
-                Param("mode", "Mod", "choice", default="CBC", choices=self._modes),
+        return [DIR, _key(self.key_example, self.key_sizes), KEYFMT,
+                Param("mode", "Mod", "choice", default="CBC", choices=self._modes,
+                      help="CFB = tam blok geri besleme (CFB-128 / 8 baytlık bloklarda CFB-64; "
+                           "OpenSSL -cfb ile aynı). CFB8 = 8 bit geri besleme (OpenSSL -cfb8)."),
                 _iv(self.iv_example), IVFMT,
-                Param("padding", "Dolgu (PKCS7)", "bool", default=True),
+                Param("padding", "Dolgu (PKCS7)", "bool", default=True,
+                      help="Yalnız ECB/CBC'de geçerlidir (diğer modlarda etkisizdir). Decrypt'te sonda "
+                           "geçerli PKCS7 dolgusu varsa kaldırılır; dolgusuz/ham veri (ör. anahtar "
+                           "bloğu) çözerken kapatın, yoksa sondaki 01 / 02 02 … baytları silinebilir."),
+                STRICT,
                 _in(), OUT]
+
+    def _ctr(self, key, iv):
+        # Tam blok sayaç (NIST SP800-38A / OpenSSL -iv): IV'nin tamamı başlangıç sayaç bloğudur
+        if len(iv) != self._block:
+            raise ValueError(f"CTR: IV (başlangıç sayacı) {self._block} bayt olmalı; "
+                             f"verilen {len(iv)} bayt.")
+        M = self._mod
+        return M.new(key, M.MODE_CTR, nonce=b"", initial_value=int.from_bytes(iv, "big"))
 
     def _make(self, mode, key, iv):
         M = self._mod
         modes = {
             "ECB": lambda: M.new(key, M.MODE_ECB),
             "CBC": lambda: M.new(key, M.MODE_CBC, iv),
-            "CFB": lambda: M.new(key, M.MODE_CFB, iv),
+            "CFB": lambda: M.new(key, M.MODE_CFB, iv, segment_size=self._block * 8),
+            "CFB8": lambda: M.new(key, M.MODE_CFB, iv, segment_size=8),
             "OFB": lambda: M.new(key, M.MODE_OFB, iv),
-            "CTR": lambda: M.new(key, M.MODE_CTR, nonce=iv[:self._block // 2] if iv else b""),
+            "CTR": lambda: self._ctr(key, iv),
         }
         return modes[mode]()
+
+    def _iv_of(self, p, size):
+        try:
+            return _iv_bytes(p["iv"], p["iv_fmt"], b"\x00" * size)
+        except Exception as e:
+            raise ValueError(f"IV alanı çözümlenemedi (IV formatı: {p['iv_fmt']}): {e}") from e
 
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
-        iv = to_bytes(p["iv"], p["iv_fmt"]) if p["iv"] else b"\x00" * self._block
         mode = p["mode"]
+        # ECB IV kullanmaz: alan ayrıştırılmaz (yarım yazılmış/bozuk IV ECB'yi düşürmesin)
+        iv = b"" if mode == "ECB" else self._iv_of(p, self._block)
         if p["direction"] == "Encrypt":
-            b = to_bytes(data, p["in_fmt"])
+            b = _read(data, p, True)
             if p["padding"] and mode in ("ECB", "CBC"):
                 b = pad(b, self._block)
             ct = self._make(mode, key, iv).encrypt(b)
-            return from_bytes(ct, p["out_fmt"])
-        b = to_bytes(data, p["in_fmt"])
-        pt = self._make(mode, key, iv).decrypt(b)
-        if p["padding"] and mode in ("ECB", "CBC"):
+            return _write(ct, p, True)
+        b = _read(data, p, False)
+        cipher = self._make(mode, key, iv)      # anahtar/IV uzunluğu hataları önce gelsin
+        if mode in ("ECB", "CBC") and len(b) % self._block:
+            raise ValueError(
+                f"Şifreli metin {len(b)} bayt; {mode} çözmede {self._block} baytın katı olmalı. "
+                "Giriş formatı (Hex/Base64/UTF-8) yanlış seçilmiş ya da girdi şifreli metin değil "
+                "(düz metni şifrelemek için Yön = Encrypt).")
+        pt = cipher.decrypt(b)
+        if pt and p["padding"] and mode in ("ECB", "CBC"):
             try:
                 pt = unpad(pt, self._block)
             except ValueError:
-                pass
-        return from_bytes(pt, p["out_fmt"])
+                if p.get("strict_pad", False):
+                    raise ValueError(
+                        "Dolgu geçersiz — anahtar, IV ya da mod büyük olasılıkla yanlış. "
+                        "(Veri dolgusuz şifrelendiyse 'Dolgu (PKCS7)' kutusunu kapatın; ham çıktıyı "
+                        "görmek için 'Dolgu geçersizse hata ver' kutusunu kapatın.)") from None
+        return _write(pt, p, False)
 
 
 class AESOp(_BlockCipher):
     name = "AES"
+    description = ("Anahtar 16/24/32 bayt (AES-128/192/256). GCM: çıktı/girdi = şifreli metin + "
+                   "16 bayt etiket (bitişik), nonce 'IV / Nonce' alanından (genelde 12 bayt).")
     _mod = AES if _HAVE else None
-    _modes = ["ECB", "CBC", "CFB", "OFB", "CTR", "GCM"]
+    _modes = ["ECB", "CBC", "CFB", "CFB8", "OFB", "CTR", "GCM"]
     _block = 16
-    key_example = "0123456789abcdef"              # 16 bayt (AES-128)
+    key_example = "gizli-anahtar-16"              # 16 bayt (AES-128); bilerek hex'e benzemez
+    key_sizes = "AES: 16/24/32 bayt (AES-128/192/256)."
     iv_example = "000102030405060708090a0b0c0d0e0f"  # 16 bayt (hex)
 
     def run(self, data, p):
@@ -113,17 +238,25 @@ class AESOp(_BlockCipher):
             return super().run(data, p)
         # GCM ayrı ele alınır: şifreli metne 16 baytlık etiket eklenir
         key = to_bytes(p["key"], p["key_fmt"])
-        nonce = to_bytes(p["iv"], p["iv_fmt"]) if p["iv"] else b"\x00" * 12
+        nonce = self._iv_of(p, 12)
         if p["direction"] == "Encrypt":
-            b = to_bytes(data, p["in_fmt"])
+            b = _read(data, p, True)
             c = AES.new(key, AES.MODE_GCM, nonce=nonce)
             ct, tag = c.encrypt_and_digest(b)
-            return from_bytes(ct + tag, p["out_fmt"])
-        raw = to_bytes(data, p["in_fmt"])
+            return _write(ct + tag, p, True)
+        raw = _read(data, p, False)
+        if len(raw) < 16:
+            raise ValueError("GCM girdisi 'şifreli metin + 16 bayt etiket' olmalı; "
+                             f"girdi yalnız {len(raw)} bayt.")
         ct, tag = raw[:-16], raw[-16:]
         c = AES.new(key, AES.MODE_GCM, nonce=nonce)
-        pt = c.decrypt_and_verify(ct, tag)
-        return from_bytes(pt, p["out_fmt"])
+        try:
+            pt = c.decrypt_and_verify(ct, tag)
+        except ValueError as e:
+            raise ValueError(
+                f"GCM etiket doğrulaması başarısız ({e}): anahtar ya da IV yanlış, veya etiket "
+                "eksik/ayrı. Girdi 'şifreli metin + 16 bayt etiket' (bitişik) olmalı.") from None
+        return _write(pt, p, False)
 
 
 class DESOp(_BlockCipher):
@@ -131,6 +264,7 @@ class DESOp(_BlockCipher):
     _mod = DES if _HAVE else None
     _block = 8
     key_example = "8bytekey"               # 8 bayt
+    key_sizes = "DES: 8 bayt."
     iv_example = "0001020304050607"        # 8 bayt (hex)
 
 
@@ -138,7 +272,8 @@ class DES3Op(_BlockCipher):
     name = "3DES (Triple DES)"
     _mod = DES3 if _HAVE else None
     _block = 8
-    key_example = "0123456789abcdef01234567"  # 24 bayt
+    key_example = "gizli-anahtar-3des-24-bt"  # 24 bayt
+    key_sizes = "3DES: 16 ya da 24 bayt."
     iv_example = "0001020304050607"
 
 
@@ -147,6 +282,7 @@ class BlowfishOp(_BlockCipher):
     _mod = Blowfish if _HAVE else None
     _block = 8
     key_example = "blowfkey"               # 8 bayt (4–56 arası olabilir)
+    key_sizes = "Blowfish: 4–56 bayt."
     iv_example = "0001020304050607"
 
 
@@ -155,15 +291,17 @@ class CAST5Op(_BlockCipher):
     _mod = CAST if _HAVE else None
     _block = 8
     key_example = "cast5key"               # 5–16 bayt
+    key_sizes = "CAST5: 5–16 bayt."
     iv_example = "0001020304050607"
 
 
 class _StreamCipher(Operation):
     category = "Modern şifreler"
     key_example = "secretkey"
+    key_sizes = ""
 
     def params(self):
-        return [DIR, _key(self.key_example), KEYFMT, _in(), OUT]
+        return [DIR_STREAM, _key(self.key_example, self.key_sizes), KEYFMT, _in(), OUT]
 
     def _cipher(self, key):
         raise NotImplementedError
@@ -171,9 +309,10 @@ class _StreamCipher(Operation):
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
-        b = to_bytes(data, p["in_fmt"])
-        out = self._cipher(key).encrypt(b) if p["direction"] == "Encrypt" else self._cipher(key).decrypt(b)
-        return from_bytes(out, p["out_fmt"])
+        enc = p["direction"] == "Encrypt"
+        b = _read(data, p, enc)
+        out = self._cipher(key).encrypt(b) if enc else self._cipher(key).decrypt(b)
+        return _write(out, p, enc)
 
 
 class RC4Op(_StreamCipher):
@@ -188,9 +327,9 @@ class ChaCha20Op(Operation):
     category = "Modern şifreler"
 
     def params(self):
-        return [DIR, _key("0123456789abcdef0123456789abcdef"), KEYFMT,
+        return [DIR_STREAM, _key("gizli-anahtar-32-bayt-uzunlukta!", "ChaCha20: 32 bayt."), KEYFMT,
                 Param("nonce", "Nonce (8/12 bayt)", "text", default="0001020304050607",
-                      placeholder="0001020304050607"),
+                      placeholder="0001020304050607", help=_ZERO_NOTE),
                 Param("nonce_fmt", "Nonce formatı", "choice", default="Hex",
                       choices=["Hex", "UTF-8", "Base64"]),
                 _in(), OUT]
@@ -198,11 +337,12 @@ class ChaCha20Op(Operation):
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
-        nonce = to_bytes(p["nonce"], p["nonce_fmt"]) if p["nonce"] else b"\x00" * 8
-        b = to_bytes(data, p["in_fmt"])
+        nonce = _iv_bytes(p["nonce"], p["nonce_fmt"], b"\x00" * 8)
+        enc = p["direction"] == "Encrypt"
+        b = _read(data, p, enc)
         c = ChaCha20.new(key=key, nonce=nonce)
-        out = c.encrypt(b) if p["direction"] == "Encrypt" else c.decrypt(b)
-        return from_bytes(out, p["out_fmt"])
+        out = c.encrypt(b) if enc else c.decrypt(b)
+        return _write(out, p, enc)
 
 
 class Salsa20Op(Operation):
@@ -210,9 +350,9 @@ class Salsa20Op(Operation):
     category = "Modern şifreler"
 
     def params(self):
-        return [DIR, _key("0123456789abcdef0123456789abcdef"), KEYFMT,
+        return [DIR_STREAM, _key("gizli-anahtar-32-bayt-uzunlukta!", "Salsa20: 16 ya da 32 bayt."), KEYFMT,
                 Param("nonce", "Nonce (8 bayt)", "text", default="0001020304050607",
-                      placeholder="0001020304050607"),
+                      placeholder="0001020304050607", help=_ZERO_NOTE),
                 Param("nonce_fmt", "Nonce formatı", "choice", default="Hex",
                       choices=["Hex", "UTF-8", "Base64"]),
                 _in(), OUT]
@@ -220,17 +360,20 @@ class Salsa20Op(Operation):
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
-        nonce = to_bytes(p["nonce"], p["nonce_fmt"]) if p["nonce"] else b"\x00" * 8
-        b = to_bytes(data, p["in_fmt"])
+        nonce = _iv_bytes(p["nonce"], p["nonce_fmt"], b"\x00" * 8)
+        enc = p["direction"] == "Encrypt"
+        b = _read(data, p, enc)
         c = Salsa20.new(key=key, nonce=nonce)
-        out = c.encrypt(b) if p["direction"] == "Encrypt" else c.decrypt(b)
-        return from_bytes(out, p["out_fmt"])
+        out = c.encrypt(b) if enc else c.decrypt(b)
+        return _write(out, p, enc)
 
 
 class RSAOp(Operation):
     name = "RSA (PKCS1-OAEP)"
     category = "Modern şifreler"
-    description = "PEM anahtarı yapıştırın. Encrypt=açık anahtar, Decrypt=özel anahtar."
+    description = ("PEM anahtarı yapıştırın. Encrypt=açık anahtar, Decrypt=özel anahtar. "
+                   "Yalnız OAEP (SHA-1) dolgusu; PKCS#1 v1.5 ve parola korumalı anahtar "
+                   "desteklenmez. Şifreleme rastgeledir: her çalıştırmada farklı çıktı üretir.")
 
     def params(self):
         return [DIR,
@@ -241,13 +384,50 @@ class RSAOp(Operation):
 
     def run(self, data, p):
         _need()
-        key = RSA.import_key(p["pem"].strip())
+        pem = p["pem"].strip()
+        if not pem:
+            raise ValueError("PEM anahtar alanı boş.")
+        if "ENCRYPTED" in pem:
+            raise ValueError("Parola korumalı (ENCRYPTED) anahtar desteklenmiyor. Önce parolayı "
+                             "kaldırın: openssl pkey -in sifreli.key -out acik.key")
+        try:
+            key = RSA.import_key(pem)
+        except Exception as e:
+            # Kesik/bozuk anahtarda kütüphane ham IndexError vb. verebiliyor
+            raise ValueError(
+                f"Anahtar çözümlenemedi ({type(e).__name__}: {e}). PEM ya da OpenSSH biçiminde "
+                "TAM anahtar yapıştırın (başı/sonu kesilmemiş olmalı).") from None
         cipher = PKCS1_OAEP.new(key)
         if p["direction"] == "Encrypt":
-            b = to_bytes(data, p["in_fmt"])
-            return from_bytes(cipher.encrypt(b), p["out_fmt"])
-        b = to_bytes(data, p["in_fmt"])
-        return from_bytes(cipher.decrypt(b), p["out_fmt"])
+            b = _read(data, p, True)
+            limit = key.size_in_bytes() - 42            # OAEP (SHA-1): k - 2·20 - 2
+            if limit < 1:
+                raise ValueError(
+                    f"Anahtar çok kısa ({key.size_in_bits()} bit); OAEP (SHA-1) en az 43 baytlık "
+                    "(344 bit) anahtar ister. Anahtar kesik yapıştırılmış olabilir.")
+            if len(b) > limit:
+                raise ValueError(
+                    f"Düz metin {len(b)} bayt; bu anahtarla ({key.size_in_bits()} bit) OAEP (SHA-1) "
+                    f"en çok {limit} bayt şifreleyebilir. Daha uzun veri için önce simetrik bir "
+                    "şifre (ör. AES) kullanın.")
+            return _write(cipher.encrypt(b), p, True)
+        if not key.has_private():
+            raise ValueError("Decrypt için özel anahtar gerekir; yapıştırılan anahtar açık anahtar.")
+        b = _read(data, p, False)
+        try:
+            pt = cipher.decrypt(b)
+        except ValueError as e:
+            low = str(e).lower()
+            if "incorrect length" in low:
+                raise ValueError(
+                    f"Şifreli metin {len(b)} bayt; anahtar boyu kadar ({key.size_in_bytes()} bayt) "
+                    "olmalı. Giriş formatını (Hex/Base64) denetleyin.") from None
+            if "incorrect decryption" not in low:
+                raise
+            raise ValueError(
+                "Çözme başarısız: anahtar yanlış ya da şifreli metin OAEP (SHA-1) ile üretilmemiş "
+                "(openssl pkeyutl öntanımlı olarak PKCS#1 v1.5 kullanır; bu araç yalnız OAEP çözer).") from None
+        return _write(pt, p, False)
 
 
 def _evp_bytes_to_key(password, salt, md_name, key_len, iv_len):
@@ -266,7 +446,11 @@ class OpenSSLAESOp(Operation):
     category = "Modern şifreler"
     description = ("openssl enc -aes-256-cbc -md sha256 -pass pass:PAROLA ile uyumlu. "
                    "'Salted__' başlığı + EVP_BytesToKey ile paroladan anahtar+IV türetir. "
-                   "GSMG zarfları için: parola = sha256hex(cevap).")
+                   "GSMG zarfları için: parola = sha256hex(cevap). "
+                   "Yalnız EVP_BytesToKey (iter=1): -pbkdf2 / -iter ile üretilmiş veri desteklenmez. "
+                   "Encrypt çıktısı tek satır Base64'tür; openssl ile açarken -a -A kullanın.")
+    #: Kayıtta bulunmayan parametreler için eski davranış değerleri (bkz. STRICT)
+    legacy_defaults = _LEGACY_DEFAULTS
 
     def params(self):
         return [Param("direction", "Yön", "choice", default="Decrypt", choices=["Decrypt", "Encrypt"]),
@@ -280,9 +464,14 @@ class OpenSSLAESOp(Operation):
                       choices=["aes-256-cbc", "aes-192-cbc", "aes-128-cbc"]),
                 Param("md", "KDF özeti (-md)", "choice", default="sha256",
                       choices=["sha256", "md5", "sha1", "sha512"]),
-                Param("in_fmt", "Giriş formatı", "choice", default="Base64", choices=["Base64", "Hex"]),
+                STRICT,
+                Param("in_fmt", "Giriş formatı", "choice", default="Base64", choices=["Base64", "Hex"],
+                      help="Şifreli metnin formatı (Decrypt girdisi). Encrypt'te etkisizdir: "
+                           "düz metin her zaman UTF-8 metin olarak alınır."),
                 Param("out_fmt", "Çıkış formatı", "choice", default="UTF-8",
-                      choices=["UTF-8", "Latin-1", "Hex", "Base64"])]
+                      choices=["UTF-8", "Latin-1", "Hex", "Base64"],
+                      help="Decrypt: düz metnin gösterimi. Encrypt: şifreli metin yalnız Base64 ya da "
+                           "Hex olur (UTF-8/Latin-1 seçiliyse Base64 üretilir).")]
 
     def run(self, data, p):
         _need()
@@ -293,7 +482,13 @@ class OpenSSLAESOp(Operation):
             pw_str = hashlib.sha256(pw_str.encode("utf-8")).hexdigest()
         pw = pw_str.encode("utf-8")
         if p["direction"] == "Decrypt":
-            raw = to_bytes(data, p["in_fmt"])
+            in_fmt = p["in_fmt"]
+            # Hex çıktıyla şifrelenip Base64 seçili bırakılmış girdi: saf hex ve 'Salted__'
+            # (53616c7465645f5f) ile başlıyorsa Hex'tir (aynı dizgi Base64 olarak çöp verir)
+            if (in_fmt == "Base64" and _looks_hex(data)
+                    and "".join(data.split()).lower().startswith("53616c7465645f5f")):
+                in_fmt = "Hex"
+            raw = to_bytes(data, in_fmt)
             if raw[:8] == b"Salted__":
                 salt, ct = raw[8:16], raw[16:]
             else:
@@ -305,7 +500,11 @@ class OpenSSLAESOp(Operation):
             try:
                 pt = unpad(pt, 16)
             except ValueError:
-                pass
+                if p.get("strict_pad", False):
+                    raise ValueError(
+                        "Dolgu geçersiz — parola, şifre ya da KDF özeti (-md) büyük olasılıkla yanlış "
+                        "(openssl: 'bad decrypt'). Veri -pbkdf2 / -iter ile üretildiyse desteklenmez. "
+                        "Ham çıktıyı görmek için 'Dolgu geçersizse hata ver' kutusunu kapatın.") from None
             return from_bytes(pt, p["out_fmt"])
         # Encrypt (openssl uyumlu: Salted__ + rastgele 8 bayt salt)
         import os as _os

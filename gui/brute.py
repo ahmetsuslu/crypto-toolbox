@@ -8,6 +8,7 @@ arama bütçesini etkilemez.
 """
 from __future__ import annotations
 
+import atexit
 import time as _time
 
 from PySide6.QtCore import QThread, Signal, QTimer, Qt
@@ -20,19 +21,64 @@ from PySide6.QtWidgets import (
 from .rich_output import RichOutput
 from .flow import FlowDialog
 
+# Çalışan aramalar. İş parçacığı pencerenin ÇOCUĞU DEĞİLDİR: pencere kapansa/silinse
+# bile bitene kadar burada yaşatılır (çalışan QThread yok edilirse Qt tüm süreci öldürür).
+_LIVE = set()
+
+
+def _wait_workers():
+    """Uygulama çıkışında: hâlâ çalışan aramaları durdurur ve bitmelerini bekler."""
+    for w in list(_LIVE):
+        try:
+            w.requestInterruption()
+            w.wait()
+        except Exception:
+            pass
+
+
+atexit.register(_wait_workers)
+
+# Son kullanılan aile seçimi: oturum içinde açılan sonraki pencere aynı seçimle gelir.
+_last_families = {}
+
+# Aramanın bitiş nedeni → (döküm satırının başı, durum satırının sonu)
+_STOP_TEXT = {
+    "done": ("✔ Tamamlandı — ", "tam tarandı"),
+    "user": ("⏹ Durduruldu — ", "kullanıcı durdurdu"),
+    "nodes": ("⚠ Düğüm güvenlik sınırına ulaşıldı — ", "erken durdu (düğüm güvenlik sınırı)"),
+    "time": ("⚠ Süre bütçesi doldu — ", "erken durdu (süre bütçesi)"),
+    "error": ("✖ Hata nedeniyle yarıda kaldı — ", "hata nedeniyle yarıda kaldı"),
+}
+
+
+def _stop_reason(res, interrupted):
+    """Sonuç sözlüğünden bitiş nedeni: done | user | nodes | time | error.
+
+    `stop_reason` anahtarı yoksa (eski biçim) `truncated` ve durdurma isteğinden çıkarılır.
+    """
+    reason = res.get("stop_reason")
+    if reason in _STOP_TEXT:
+        return reason
+    if not res.get("truncated"):
+        return "done"
+    return "user" if interrupted else "nodes"
+
 
 class BruteWorker(QThread):
-    progress = Signal(int, int)   # tamamlanan anahtar, toplam
     log = Signal(str)             # canlı döküm satırı
     done = Signal(dict)
 
-    def __init__(self, op, text, keys, depth=20, enabled=None, parent=None):
+    def __init__(self, text, keys, depth=4, enabled=None, parent=None):
         super().__init__(parent)
-        self.op = op
         self.text = text
         self.keys = keys
         self.depth = depth
         self.enabled = enabled
+        self._detached = False    # sahibi pencere bıraktı (sinyaller kesildi)
+        self.finished.connect(self._release)
+
+    def _release(self):
+        _LIVE.discard(self)
 
     def run(self):
         from core.ops.analysis import unified_brute
@@ -44,21 +90,28 @@ class BruteWorker(QThread):
         except Exception as ex:
             self.log.emit(f"(hata: {ex})")
             res = {"profile": [], "ranked": [], "brute": [], "sweep": [],
-                   "input": self.text, "depth": self.depth, "keys": self.keys}
+                   "input": self.text, "depth": self.depth, "keys": self.keys,
+                   "stop_reason": "error"}
         self.log.emit("")
-        stopped = self.isInterruptionRequested()
-        self.log.emit(("⏹ Durduruldu — " if stopped else "✔ Tamamlandı — ")
-                      + f"{len(res.get('ranked', []))} olası çözüm (o ana kadar).")
+        reason = _stop_reason(res, self.isInterruptionRequested())
+        n_other = len(res.get("other") or [])
+        self.log.emit(_STOP_TEXT[reason][0]
+                      + f"{len(res.get('ranked', []))} olası çözüm"
+                      + (f" + {n_other} diğer okunur çıktı" if n_other else "")
+                      + " (o ana kadar).")
         self.done.emit(res)
 
 
 class BruteForceDialog(QDialog):
     def __init__(self, op, text, keys, depth=4, parent=None):
+        # `op` kullanılmaz (arama doğrudan unified_brute ile yapılır); çağıranın
+        # (op, text, keys, depth, parent) biçimi bozulmasın diye imzada durur.
         super().__init__(parent)
         self.setWindowTitle("Tam Brute-Force")
         self.resize(1060, 820)
-        self._op, self._text, self._keys, self._depth = op, text, keys, depth
+        self._text, self._keys, self._depth = text, keys, depth
         self.worker = None
+        self._stopping = False    # Durdur'a basıldı, arama henüz dönmedi
 
         v = QVBoxLayout(self)
 
@@ -69,12 +122,12 @@ class BruteForceDialog(QDialog):
         self._fam_checks = {}
         for i, (fkey, label) in enumerate(BRUTE_FAMILIES):
             cb = QCheckBox(label)
-            cb.setChecked(True)
+            cb.setChecked(_last_families.get(fkey, True))
             self._fam_checks[fkey] = cb
             sg.addWidget(cb, i // 2, i % 2)
         v.addWidget(selbox)
 
-        self.status = QLabel("Hazır.")
+        self.status = QLabel("Hazır — denenecek algoritmaları seçip ▶ Başlat'a basın.")
         self.bar = QProgressBar()
         self.bar.setRange(0, 1)
         self.bar.setValue(0)
@@ -94,7 +147,12 @@ class BruteForceDialog(QDialog):
         rv = QVBoxLayout(resbox)
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Sonuçlarda ara (ör. btc, seed, last) — binlerce aday içinde bul…")
-        self.filter.textChanged.connect(self._apply_filter)
+        # Her tuşta tüm listeyi yeniden çizme: yazma durunca (250 ms) bir kez uygula
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(250)
+        self._filter_timer.timeout.connect(self._apply_filter)
+        self.filter.textChanged.connect(lambda _t: self._filter_timer.start())
         rv.addWidget(self.filter)
         self.output = RichOutput()
         self.output.flow_requested.connect(self._open_flow)
@@ -111,11 +169,17 @@ class BruteForceDialog(QDialog):
         self.stop_btn.setEnabled(False)
         self.stop_btn.setToolTip("Aramayı durdurur; o ana kadar bulunanlar gösterilir")
         self.copy_btn = QPushButton("Sonuçları kopyala")
+        self.copy_btn.setToolTip("Yalnız görünen sayfayı değil, (filtreyle eşleşen) TÜM adayları panoya kopyalar")
         self.close_btn = QPushButton("Kapat")
         self.start_btn.clicked.connect(self._start_run)
         self.stop_btn.clicked.connect(self._stop)
-        self.copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.output.toPlainText()))
+        self.copy_btn.clicked.connect(self._copy_results)
         self.close_btn.clicked.connect(self.close)
+        # Enter yalnız ilk aramayı başlatır: arama başladıktan sonra hiçbir buton varsayılan
+        # değildir (yanlışlıkla Enter, dakikalar süren aramanın sonuçlarını silmesin).
+        for b in (self.start_btn, self.stop_btn, self.copy_btn, self.close_btn):
+            b.setAutoDefault(False)
+        self.start_btn.setDefault(True)
         btns.addWidget(self.start_btn)
         btns.addWidget(self.stop_btn)
         btns.addStretch()
@@ -127,7 +191,8 @@ class BruteForceDialog(QDialog):
         v.addWidget(split, 1)
         v.addLayout(btns)
 
-        # Döküm kuyruğu + zamanlayıcılar (Başlat'ta çalışır)
+        # Döküm kuyruğu + zamanlayıcılar (Başlat'ta çalışır). Arama kendiliğinden BAŞLAMAZ:
+        # aile kutuları yalnız başlangıçta okunduğu için önce seçim yapılır, sonra Başlat.
         self._logq = []
         self._result = None
         self._t0 = _time.monotonic()
@@ -137,59 +202,122 @@ class BruteForceDialog(QDialog):
         self._clock = QTimer(self)
         self._clock.setInterval(500)
         self._clock.timeout.connect(self._tick)
-        self._start_run()   # açılışta otomatik başla (tümü seçili)
+
+    def _set_families_enabled(self, on):
+        for cb in self._fam_checks.values():
+            cb.setEnabled(on)
+
+    def _release_worker(self):
+        """Aramayı bırakır: sinyallerini keser ve durmasını ister; BEKLEMEZ (arayüz donmaz).
+
+        İş parçacığı bitene kadar _LIVE içinde yaşar; pencere bu arada güvenle silinebilir.
+        """
+        w = self.worker
+        if w is None or w._detached:
+            return
+        w._detached = True
+        for sig in (w.log, w.done):
+            try:
+                sig.disconnect()
+            except Exception:
+                pass
+        w.requestInterruption()
+
+    def shutdown(self):
+        """Çalışan aramayı durdurur ve iş parçacığını pencereden ayırır.
+
+        Pencere hangi yoldan kapanırsa kapansın (X, Kapat, Esc, ana pencerenin kapanması)
+        çağrılabilir; yinelenebilir ve istisna atmaz.
+        """
+        try:
+            self._release_worker()
+        except Exception:
+            pass
+        try:
+            self._flush.stop()
+            self._clock.stop()
+            self._filter_timer.stop()
+            if self._result is None and self.worker is not None:
+                # yarıda kesildi: pencere açık kalırsa yeniden başlatılabilsin
+                self._stopping = False
+                self.bar.setRange(0, 1)
+                self.stop_btn.setEnabled(False)
+                self.start_btn.setEnabled(True)
+                self._set_families_enabled(True)
+                self.status.setText("Durduruldu.")
+        except Exception:
+            pass    # pencere (C++ nesnesi) çoktan silinmiş olabilir
 
     def _start_run(self):
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.requestInterruption()
-            self.worker.wait(3000)
+        self._release_worker()   # önceki arama sürüyorsa beklemeden bırak (sonucu yok sayılır)
         enabled = {k: cb.isChecked() for k, cb in self._fam_checks.items()}
+        _last_families.update(enabled)
         self._logq = []
         self._result = None
+        self._stopping = False
         self.log_view.clear()
         self.output.clear()
         self._t0 = _time.monotonic()
         self.bar.setRange(0, 0)
+        self.start_btn.setDefault(False)
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
+        self._set_families_enabled(False)    # seçim yalnız başlangıçta okunur; arama sürerken etkisiz
         self.status.setText("Çalışıyor — canlı döküm akıyor…")
-        self.worker = BruteWorker(self._op, self._text, self._keys, self._depth, enabled, self)
+        self.worker = BruteWorker(self._text, self._keys, self._depth, enabled)
+        _LIVE.add(self.worker)
         self.worker.log.connect(self._logq.append)
         self.worker.done.connect(self._on_done)
+        # pencere closeEvent/done görmeden yok edilirse de (ör. üst pencere silinince) arama dursun
+        self.destroyed.connect(self.worker.requestInterruption)
         self.worker.start()
         self._flush.start()
         self._clock.start()
 
     def _drain(self):
-        if self._logq:
+        if self._result is not None:
+            # arama bitti/durduruldu: kalan dökümü yavaşlatmadan tek seferde bas, sonuçları hemen göster
+            if self._logq:
+                rest = self._logq[-self.log_view.maximumBlockCount():]   # görünümde zaten bu kadarı kalır
+                del self._logq[:]
+                self.log_view.appendPlainText("\n".join(rest))
+            self._flush.stop()
+            self._clock.stop()
+            interrupted = self._stopping
+            self._stopping = False
+            self.stop_btn.setEnabled(False)
+            self.start_btn.setEnabled(True)
+            self._set_families_enabled(True)
+            r = self._result
+            self.output.set_brute_results(r, self.filter.text())
+            self.bar.setRange(0, 1)
+            self.bar.setValue(1)   # animasyon dursun, tamamlandı
+            n_other = len(r.get("other") or [])
+            self.status.setText(
+                f"Bitti · {len(r.get('ranked', []))} olası çözüm"
+                + (f" · {n_other} diğer okunur çıktı" if n_other else "")
+                + f" · anahtar havuzu {len(r.get('keys', []))} · "
+                f"{r.get('depth', '-')} safha · " + _STOP_TEXT[_stop_reason(r, interrupted)][1])
+        elif self._logq:
             # küçük birikimde yavaş (okunur), büyük birikimde hızlanarak yetiş
             n = 1 if len(self._logq) < 120 else max(2, len(self._logq) // 60)
             chunk = self._logq[:n]
             del self._logq[:n]
             self.log_view.appendPlainText("\n".join(chunk))
-        elif self._result is not None:
-            # döküm bitti, sonuçları göster
-            self._flush.stop()
-            self._clock.stop()
-            self.stop_btn.setEnabled(False)
-            self.start_btn.setEnabled(True)
-            r = self._result
-            self.output.set_brute_results(r, self.filter.text())
-            self.bar.setRange(0, 1)
-            self.bar.setValue(1)   # animasyon dursun, tamamlandı
-            self.status.setText(
-                f"Bitti · {len(r['ranked'])} olası çözüm · anahtar havuzu {len(r['keys'])} · "
-                f"{r['depth']} safha" + (" · erken durdu (bellek sınırı/Durdur)" if r.get('truncated') else " · tam tarandı"))
 
     def _tick(self):
-        if self._result is None:
-            el = int(_time.monotonic() - self._t0)
-            self.status.setText(f"Çalışıyor — {el} sn · canlı döküm akıyor…  (Durdur ile kesebilirsiniz)")
-        else:
+        if self._result is not None:
             self._clock.stop()
+            return
+        el = int(_time.monotonic() - self._t0)
+        if self._stopping:
+            self.status.setText(f"Durduruluyor… {el} sn  (o ana kadar bulunanlar gösterilecek)")
+        else:
+            self.status.setText(f"Çalışıyor — {el} sn · canlı döküm akıyor…  (Durdur ile kesebilirsiniz)")
 
     def _stop(self):
         if self.worker is not None and self.worker.isRunning():
+            self._stopping = True
             self.worker.requestInterruption()
             self.status.setText("Durduruluyor… (o ana kadar bulunanlar gösterilecek)")
             self.stop_btn.setEnabled(False)
@@ -198,20 +326,36 @@ class BruteForceDialog(QDialog):
         if self._result is not None and not self._flush.isActive():
             self.output.set_brute_results(self._result, self.filter.text())
 
+    def _copy_results(self):
+        # Görünüm adayları sayfa sayfa çizer; panoya (etkin filtreyle eşleşen) TÜM adaylar gider.
+        # Pano metninde NUL metnin sonu sayılır (ardındaki adaylar yapıştırılmaz) → görünür simge.
+        QApplication.clipboard().setText(self.output.brute_plain_text().replace("\x00", "␀"))
+
     def _open_flow(self, steps, input_text):
         self._flow = FlowDialog(steps, input_text, self)
+        self._flow.setAttribute(Qt.WA_DeleteOnClose, True)   # kapatılan akış pencereleri birikmesin
         self._flow.show()
 
-    def _on_progress(self, d, t):
-        self.status.setText(f"Anahtarlar deneniyor…  {d}/{t}  (döküm akıyor…)")
-
     def _on_done(self, res):
+        src = self.sender()
+        if src is not None and src is not self.worker:
+            return      # bırakılmış eski bir aramanın gecikmiş sonucu
         self._result = res
+        self._drain()   # döküm satırları bu sinyalden önce kuyruğa girdi: beklemeden göster
+
+    def keyPressEvent(self, e):
+        # Filtre kutusunda Enter bir butonu tetiklemesin: filtreyi beklemeden uygular
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter) and self.focusWidget() is self.filter:
+            self._filter_timer.stop()
+            self._apply_filter()
+            return
+        super().keyPressEvent(e)
+
+    def done(self, r):
+        # Esc → reject() → done() yolunda closeEvent ÇAĞRILMAZ; X/Kapat da buradan geçer
+        self.shutdown()
+        super().done(r)
 
     def closeEvent(self, e):
-        self._flush.stop()
-        self._clock.stop()
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.requestInterruption()
-            self.worker.wait(3000)
+        self.shutdown()
         super().closeEvent(e)

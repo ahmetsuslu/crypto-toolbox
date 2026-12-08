@@ -8,6 +8,11 @@ IN = Param("in_fmt", "Giriş formatı", "choice", default="UTF-8", choices=BYTE_
 OUT = Param("out_fmt", "Çıkış formatı", "choice", default="UTF-8", choices=BYTE_OUTPUT_FORMATS)
 KEYFMT = Param("key_fmt", "Anahtar formatı", "choice", default="UTF-8",
                choices=["UTF-8", "Hex", "Base64", "Ondalık (boşluklu)"])
+# Varsayılan anahtar boştur: '00' / '0F' gibi hex görünümlü bir varsayılan, varsayılan anahtar
+# formatı (UTF-8) ile metin olarak uygulanıp beklenmeyen bir maske üretiyordu.
+KEY_HINT = "ör. gizli — hex maske için 0F yazıp Anahtar formatı: Hex seçin"
+# Yazdırılabilir ASCII + satır sonu/sekme (tek bayt brute-force süzgeci)
+_PRINTABLE = bytes(range(32, 127)) + b"\r\n\t"
 
 
 class XOROp(Operation):
@@ -16,7 +21,7 @@ class XOROp(Operation):
     description = "Tekrarlayan anahtarla XOR."
 
     def params(self):
-        return [Param("key", "Anahtar", "text", default="00"), KEYFMT, IN, OUT]
+        return [Param("key", "Anahtar", "text", default="", placeholder=KEY_HINT), KEYFMT, IN, OUT]
 
     def run(self, data, p):
         b = to_bytes(data, p["in_fmt"])
@@ -39,13 +44,15 @@ class XORBruteOp(Operation):
         b = to_bytes(data, p["in_fmt"])
         lines = []
         for k in range(256):
-            res = bytes(c ^ k for c in b)
+            # Bayt bayt Python döngüsü büyük girdide arayüzü donduruyordu; tablo çevirisi
+            # aynı sonucu verir (yazdırılabilirlik de bayt düzeyinde eşdeğerdir).
+            res = b.translate(bytes(c ^ k for c in range(256)))
+            if p["printable"] and res.translate(None, _PRINTABLE):
+                continue
             try:
                 txt = res.decode("utf-8")
             except UnicodeDecodeError:
                 txt = res.decode("latin-1")
-            if p["printable"] and not all(32 <= ord(c) < 127 or c in "\r\n\t" for c in txt):
-                continue
             lines.append(f"{k:3d} (0x{k:02x}): {txt}")
         return "\n".join(lines) if lines else "(yazdırılabilir sonuç yok)"
 
@@ -68,7 +75,7 @@ class AndOrOp(Operation):
 
     def params(self):
         return [Param("op", "İşlem", "choice", default="AND", choices=["AND", "OR"]),
-                Param("key", "Anahtar", "text", default="0F"), KEYFMT, IN, OUT]
+                Param("key", "Anahtar", "text", default="", placeholder=KEY_HINT), KEYFMT, IN, OUT]
 
     def run(self, data, p):
         b = to_bytes(data, p["in_fmt"])

@@ -2,9 +2,11 @@
 
 Caesar/ROT, Atbash, Affine, Vigenère, Beaufort, Autokey, Gronsfeld,
 Basit yerine koyma, Rail Fence, Sütun transpozisyonu, Scytale, Polybius,
-Bifid, Trifid, Playfair, Four-square, ADFGVX, Hill.
+Bifid, Trifid, Playfair, Four-square, ADFGVX, Hill, Straddling checkerboard.
 """
 from __future__ import annotations
+
+import re
 
 from ..operation import Operation, Param
 from ..util import only_alpha
@@ -27,6 +29,24 @@ def _modinv(a, m):
     return x % m
 
 
+def _az_base(ch):
+    """ASCII harfin taban kodu (A-Z: 65, a-z: 97); başka her karakter için None.
+
+    str.isalpha/isupper Unicode harflerde de True döner (ş, İ, я, 中 ...); onlar
+    mod 26'ya katlanırsa geri dönüşsüz bozulur. Bu yüzden yalnız A-Z/a-z dönüştürülür.
+    """
+    if "A" <= ch <= "Z":
+        return 65
+    if "a" <= ch <= "z":
+        return 97
+    return None
+
+
+def _only_az(text):
+    """Yalnız ASCII harfleri bırakır ve büyük harfe çevirir."""
+    return "".join(ch for ch in text if _az_base(ch)).upper()
+
+
 # --------------------------------------------------------------------------- #
 # Tek harf kaydırmalı
 # --------------------------------------------------------------------------- #
@@ -41,10 +61,9 @@ class CaesarOp(Operation):
         s = p["shift"] if p["direction"] == "Encode" else -p["shift"]
         out = []
         for ch in data:
-            if ch.isupper():
-                out.append(chr((ord(ch) - 65 + s) % 26 + 65))
-            elif ch.islower():
-                out.append(chr((ord(ch) - 97 + s) % 26 + 97))
+            base = _az_base(ch)
+            if base:
+                out.append(chr((ord(ch) - base + s) % 26 + base))
             else:
                 out.append(ch)
         return "".join(out)
@@ -57,10 +76,9 @@ class AtbashOp(Operation):
     def run(self, data, p):
         out = []
         for ch in data:
-            if ch.isupper():
-                out.append(chr(90 - (ord(ch) - 65)))
-            elif ch.islower():
-                out.append(chr(122 - (ord(ch) - 97)))
+            base = _az_base(ch)
+            if base:
+                out.append(chr(base + 25 - (ord(ch) - base)))
             else:
                 out.append(ch)
         return "".join(out)
@@ -78,19 +96,19 @@ class AffineOp(Operation):
 
     def run(self, data, p):
         a, b = p["a"], p["b"]
+        ainv = _modinv(a, 26)  # Encode'da da denetlenir: tersi yoksa çıktı geri çözülemez
         out = []
         if p["direction"] == "Encode":
             for ch in data:
-                if ch.isalpha():
-                    base = 65 if ch.isupper() else 97
+                base = _az_base(ch)
+                if base:
                     out.append(chr((a * (ord(ch) - base) + b) % 26 + base))
                 else:
                     out.append(ch)
         else:
-            ainv = _modinv(a, 26)
             for ch in data:
-                if ch.isalpha():
-                    base = 65 if ch.isupper() else 97
+                base = _az_base(ch)
+                if base:
                     out.append(chr((ainv * (ord(ch) - base - b)) % 26 + base))
                 else:
                     out.append(ch)
@@ -101,14 +119,14 @@ class AffineOp(Operation):
 # Çok alfabeli
 # --------------------------------------------------------------------------- #
 def _poly(data, key, mode, kind):
-    key = only_alpha(key).upper()
+    key = _only_az(key)
     if not key:
-        return data
+        raise ValueError("Anahtar boş olamaz (A-Z harfi içermiyor)")
     out, ki = [], 0
     stream = list(key)  # autokey için büyüyebilir
     for ch in data:
-        if ch.isalpha():
-            base = 65 if ch.isupper() else 97
+        base = _az_base(ch)
+        if base:
             x = ord(ch) - base
             k = ord(stream[ki % len(stream)]) - 65
             if kind == "vigenere":
@@ -143,6 +161,7 @@ class VigenereOp(Operation):
 class BeaufortOp(Operation):
     name = "Beaufort"
     category = "Klasik"
+    description = "Kendi tersidir: Encode ve Decode aynı sonucu verir (Yön etkisizdir)."
 
     def params(self):
         return [DIR, Param("key", "Anahtar", "text", default="KEY")]
@@ -171,13 +190,13 @@ class GronsfeldOp(Operation):
         return [DIR, Param("key", "Sayısal anahtar", "text", default="31415")]
 
     def run(self, data, p):
-        digits = [int(c) for c in p["key"] if c.isdigit()]
+        digits = [int(c) for c in p["key"] if c in "0123456789"]
         if not digits:
-            return data
+            raise ValueError("Anahtar boş olamaz (rakam içermiyor)")
         out, ki = [], 0
         for ch in data:
-            if ch.isalpha():
-                base = 65 if ch.isupper() else 97
+            base = _az_base(ch)
+            if base:
                 k = digits[ki % len(digits)]
                 s = k if p["direction"] == "Encode" else -k
                 out.append(chr((ord(ch) - base + s) % 26 + base))
@@ -197,17 +216,20 @@ class SubstitutionOp(Operation):
                            default="QWERTYUIOPASDFGHJKLZXCVBNM")]
 
     def run(self, data, p):
-        key = only_alpha(p["key"]).upper()
+        key = _only_az(p["key"])
         if len(key) != 26:
-            raise ValueError("Anahtar alfabe tam 26 harf olmalı")
+            raise ValueError("Anahtar alfabe tam 26 harf (A-Z) olmalı")
+        if len(set(key)) != 26:
+            raise ValueError("Anahtar alfabe A-Z'nin 26 farklı harfi olmalı (tekrarlanan harf var)")
         enc = {a: b for a, b in zip(AZ, key)}
         dec = {b: a for a, b in zip(AZ, key)}
         table = enc if p["direction"] == "Encode" else dec
         out = []
         for ch in data:
-            if ch.isalpha():
-                m = table.get(ch.upper(), ch.upper())
-                out.append(m if ch.isupper() else m.lower())
+            base = _az_base(ch)
+            if base:
+                m = table[ch.upper()]
+                out.append(m if base == 65 else m.lower())
             else:
                 out.append(ch)
         return "".join(out)
@@ -239,12 +261,12 @@ class RailFenceOp(Operation):
             if r == 0 or r == rails - 1:
                 d = -d
         if p["direction"] == "Encode":
-            buckets = [""] * rails
+            buckets = [[] for _ in range(rails)]
             for ch, rr in zip(data, pattern):
-                buckets[rr] += ch
-            return "".join(buckets)
+                buckets[rr].append(ch)
+            return "".join("".join(b) for b in buckets)
         counts = [pattern.count(i) for i in range(rails)]
-        idx, pos = [], 0
+        pos = 0
         slices = []
         for c in counts:
             slices.append(data[pos:pos + c])
@@ -257,46 +279,69 @@ class RailFenceOp(Operation):
         return "".join(out)
 
 
+def _col_key(key):
+    """Transpozisyon anahtarını normalize eder: büyük harf, yalnız harf/rakam.
+
+    Yalnız a-z büyütülür; ASCII dışı harfler olduğu gibi tek sütun kalır
+    (str.upper 'ß' -> 'SS' ile sütun sayısını, 'ı' -> 'I' ile sırayı değiştirirdi).
+    """
+    out = []
+    for ch in key:
+        if _az_base(ch):
+            out.append(ch.upper())
+        elif ch in "0123456789" or (ch > "\x7f" and ch.isalpha()):
+            out.append(ch)
+    key = "".join(out)
+    if not key:
+        raise ValueError("Anahtar boş olamaz (harf/rakam içermiyor)")
+    return key
+
+
+def _col_order(key):
+    return sorted(range(len(key)), key=lambda i: (key[i], i))
+
+
+def _columnar_encode(text, key):
+    """Sütunları anahtar sırasıyla okur; son satır eksikse sütunlar düzensiz kalır."""
+    cols = len(key)
+    return "".join(text[c::cols] for c in _col_order(key))
+
+
+def _columnar_decode(text, key):
+    """_columnar_encode'un tersi; düzensiz (dolgusuz) sütun uzunluklarını hesaba katar."""
+    cols = len(key)
+    base, extra = divmod(len(text), cols)
+    grid_cols = [""] * cols
+    pos = 0
+    for c in _col_order(key):
+        n = base + (1 if c < extra else 0)  # ilk `extra` sütun bir harf uzundur
+        grid_cols[c] = text[pos:pos + n]
+        pos += n
+    out = []
+    for r in range(base + (1 if extra else 0)):
+        for c in range(cols):
+            if r < len(grid_cols[c]):
+                out.append(grid_cols[c][r])
+    return "".join(out)
+
+
 class ColumnarOp(Operation):
     name = "Sütun transpozisyonu"
     category = "Klasik"
 
     def params(self):
         return [DIR, Param("key", "Anahtar kelime", "text", default="ZEBRA"),
-                Param("pad", "Dolgu karakteri", "text", default="X")]
+                Param("pad", "Dolgu karakteri (yalnız Encode; boş = dolgusuz)", "text", default="X")]
 
     def run(self, data, p):
-        key = p["key"]
-        order = sorted(range(len(key)), key=lambda i: (key[i], i))
-        cols = len(key)
+        key = _col_key(p["key"])
         if p["direction"] == "Encode":
+            pad = (p.get("pad", "X") or "")[:1]
             text = data
-            rows = -(-len(text) // cols)
-            pad = p["pad"] or "X"
-            text = text + pad * (rows * cols - len(text))
-            grid = [text[i * cols:(i + 1) * cols] for i in range(rows)]
-            out = []
-            for c in order:
-                for row in grid:
-                    out.append(row[c])
-            return "".join(out)
-        text = data
-        rows = -(-len(text) // cols)
-        base = len(text) // cols
-        extra = len(text) % cols
-        col_len = {}
-        # şifreli metinde sütun uzunlukları (dolgusuz varsayımı)
-        # basitlik için eşit uzunluk (dolgulu encode ile uyumlu)
-        each = len(text) // cols
-        chunks = [text[i * each:(i + 1) * each] for i in range(cols)]
-        grid_cols = [None] * cols
-        for pos, c in enumerate(order):
-            grid_cols[c] = chunks[pos]
-        out = []
-        for r in range(each):
-            for c in range(cols):
-                out.append(grid_cols[c][r])
-        return "".join(out)
+            if pad:
+                text += pad * (-len(text) % len(key))
+            return _columnar_encode(text, key)
+        return _columnar_decode(data, key)
 
 
 class ScytaleOp(Operation):
@@ -317,16 +362,13 @@ class ScytaleOp(Operation):
                     if i < len(data):
                         out.append(data[i])
             return "".join(out)
-        rows = -(-len(data) // cols)
-        return ColumnarOp().run(data, {"direction": "Decode", "key": "0" * 0 or "A", "pad": ""}) if False else self._dec(data, cols)
+        return self._dec(data, cols)
 
     def _dec(self, data, cols):
         rows = -(-len(data) // cols)
         grid = [""] * cols
         idx = 0
-        full = len(data)
-        base = full // cols
-        extra = full % cols
+        base, extra = divmod(len(data), cols)
         lengths = [base + (1 if c < extra else 0) for c in range(cols)]
         for c in range(cols):
             grid[c] = data[idx:idx + lengths[c]]
@@ -343,8 +385,11 @@ class ScytaleOp(Operation):
 # Polybius tabanlı
 # --------------------------------------------------------------------------- #
 def _square(keyword, alphabet):
+    kw = keyword.upper()
+    if "J" not in alphabet:
+        kw = kw.replace("J", "I")  # 25'lik karede J = I (metin tarafıyla aynı kural)
     seen = []
-    for ch in (keyword + alphabet).upper():
+    for ch in kw + alphabet:
         if ch in alphabet and ch not in seen:
             seen.append(ch)
     return seen
@@ -368,11 +413,16 @@ class PolybiusOp(Operation):
                     i = sq.index(ch)
                     out.append(f"{i//5+1}{i%5+1}")
             return p["delim"].join(out)
-        digs = [c for c in data if c.isdigit()]
+        digs = [c for c in data if c in "0123456789"]
+        if len(digs) % 2:
+            raise ValueError(f"Geçersiz Polybius metni: rakam sayısı tek ({len(digs)}); "
+                             "her harf iki rakamdır")
         out = []
-        for i in range(0, len(digs) - 1, 2):
-            r, c = int(digs[i]) - 1, int(digs[i + 1]) - 1
-            out.append(sq[r * 5 + c])
+        for i in range(0, len(digs), 2):
+            r, c = int(digs[i]), int(digs[i + 1])
+            if not (1 <= r <= 5 and 1 <= c <= 5):
+                raise ValueError(f"Geçersiz Polybius kodu: {r}{c} — rakamlar 1-5 olmalı")
+            out.append(sq[(r - 1) * 5 + (c - 1)])
         return "".join(out)
 
 
@@ -391,6 +441,8 @@ class BifidOp(Operation):
         sq = _square(p["key"], alpha)
         text = only_alpha(data).upper().replace("J", "I")
         coords = [(sq.index(c) // 5, sq.index(c) % 5) for c in text if c in sq]
+        if not coords:
+            return ""
         period = p["period"] or len(coords)
         out = []
         if p["direction"] == "Encode":
@@ -477,6 +529,7 @@ class ADFGVXOp(Operation):
             if ch in alpha and ch not in sq:
                 sq.append(ch)
         sq = sq[:36]
+        key = _col_key(p["key"])
         if p["direction"] == "Encode":
             frac = []
             for ch in data.upper():
@@ -484,8 +537,19 @@ class ADFGVXOp(Operation):
                     i = sq.index(ch)
                     frac.append(labels[i // 6] + labels[i % 6])
             frac = "".join(frac)
-            return ColumnarOp().run(frac, {"direction": "Encode", "key": p["key"], "pad": "A"})
-        frac = ColumnarOp().run(data, {"direction": "Decode", "key": p["key"], "pad": ""})
+            # Standart ADFGVX dolgusuzdur ('A' dolgusu geçerli bir etiket olduğundan
+            # çözümde sahte harf üretirdi).
+            return _columnar_encode(frac, key)
+        cipher = []
+        for ch in data.upper():
+            if ch in labels:
+                cipher.append(ch)
+            elif ch.isalpha():
+                # Ayraçlar (boşluk, noktalama, rakam) atılır; yabancı HARF ise metin ADFGVX
+                # değildir — sessizce süzülürse her metinden çöp aday çıkar (kaba kuvvet).
+                raise ValueError("ADFGVX metni yalnız A D F G V X harflerinden oluşmalı "
+                                 f"(geçersiz harf: {ch})")
+        frac = _columnar_decode("".join(cipher), key)
         out = []
         for i in range(0, len(frac) - 1, 2):
             r = labels.index(frac[i])
@@ -509,9 +573,11 @@ class PlayfairOp(Operation):
         alpha = "ABCDEFGHIKLMNOPQRSTUVWXYZ"
         sq = _square(p["key"], alpha)
         pos = {sq[i]: (i // 5, i % 5) for i in range(25)}
-        filler = (p["filler"] or "X").upper()[0]
-        text = only_alpha(data).upper().replace("J", "I")
+        text = _only_az(data).replace("J", "I")
         if p["direction"] == "Encode":
+            filler = _only_az((p.get("filler") or "X")[:1]).replace("J", "I")
+            if not filler:
+                raise ValueError("Dolgu harfi A-Z arasında bir harf olmalı")
             pairs = []
             i = 0
             while i < len(text):
@@ -557,7 +623,7 @@ class FourSquareOp(Operation):
         plain = _square("", alpha)
         s1 = _square(p["key1"], alpha)
         s2 = _square(p["key2"], alpha)
-        text = only_alpha(data).upper().replace("J", "I")
+        text = _only_az(data).replace("J", "I")
         if len(text) % 2:
             text += "X"
         out = []
@@ -585,12 +651,24 @@ def _mat_minor(m, i, j):
 
 
 def _mat_det(m):
+    """Tam sayı determinant — kesirsiz (Bareiss) eliminasyon, O(n³)."""
     n = len(m)
-    if n == 1:
-        return m[0][0]
-    if n == 2:
-        return m[0][0] * m[1][1] - m[0][1] * m[1][0]
-    return sum(((-1) ** j) * m[0][j] * _mat_det(_mat_minor(m, 0, j)) for j in range(n))
+    if n == 0:
+        return 1  # boş matris (1×1'in minörü)
+    a = [row[:] for row in m]
+    sign, prev = 1, 1
+    for k in range(n - 1):
+        if a[k][k] == 0:
+            swap = next((i for i in range(k + 1, n) if a[i][k] != 0), None)
+            if swap is None:
+                return 0
+            a[k], a[swap] = a[swap], a[k]
+            sign = -sign
+        for i in range(k + 1, n):
+            for j in range(k + 1, n):
+                a[i][j] = (a[i][j] * a[k][k] - a[i][k] * a[k][j]) // prev  # tam bölünür
+        prev = a[k][k]
+    return sign * a[n - 1][n - 1]
 
 
 def _mat_inv_mod(m, mod):
@@ -605,24 +683,43 @@ def _mat_inv_mod(m, mod):
 class HillOp(Operation):
     name = "Hill"
     category = "Klasik"
-    description = "Anahtar matrisi satır satır, boşlukla: '3 3 2 5' = 2×2."
+    description = ("Anahtar matrisi satır satır, boşlukla: '3 3 2 5' = 2×2. "
+                   "Harf anahtarı da olur (GYBNQKURP = 3×3, A=0 … Z=25).")
 
     def params(self):
         return [DIR, Param("matrix", "Anahtar matris", "text", default="3 3 2 5"),
                 Param("pad", "Dolgu", "text", default="X")]
 
     def run(self, data, p):
-        nums = [int(x) % 26 for x in p["matrix"].replace(",", " ").split()]
+        spec = p["matrix"]
+        # ayraç serbest (boşluk , ; [ ] satır sonu); '-' yalnız sayı başında eksi işaretidir
+        nums = [int(x) % 26 for x in re.findall(r"(?<![0-9])-?[0-9]+", spec)]
+        if nums and any(c.isalpha() for c in spec):
+            # ikisi birlikteyse harfler sessizce yok sayılırdı ('A1' -> 1×1 birim matris)
+            raise ValueError("Anahtar matris ya sayılardan ya da harflerden oluşmalı "
+                             "(harf ve rakam birlikte verilmiş)")
+        if not nums:
+            nums = [ord(c) - 65 for c in _only_az(spec)]  # harf anahtarı
+        if not nums:
+            raise ValueError("Anahtar matris boş olamaz")
         n = int(round(len(nums) ** 0.5))
         if n * n != len(nums):
             raise ValueError("Matris kare olmalı (4, 9, 16 ... eleman)")
         M = [nums[i * n:(i + 1) * n] for i in range(n)]
+        det = _mat_det(M) % 26
+        if det % 2 == 0 or det % 13 == 0:
+            raise ValueError(f"Matris mod 26 tersinir değil (determinant {det}); tersi yok")
+        text = _only_az(data)
         if p["direction"] == "Decode":
             M = _mat_inv_mod(M, 26)
-        text = only_alpha(data).upper()
-        pad = (p["pad"] or "X").upper()[0]
-        while len(text) % n:
-            text += pad
+            if len(text) % n:
+                raise ValueError(f"Şifreli metin uzunluğu ({len(text)} harf) "
+                                 f"matris boyutunun ({n}) katı olmalı")
+        elif len(text) % n:
+            pad = _only_az((p.get("pad") or "X")[:1])
+            if not pad:
+                raise ValueError("Dolgu harfi A-Z arasında bir harf olmalı")
+            text += pad * (-len(text) % n)
         out = []
         for i in range(0, len(text), n):
             vec = [ord(c) - 65 for c in text[i:i + n]]
@@ -645,7 +742,7 @@ class StraddlingCheckerboardOp(Operation):
 
     def _board(self, key, b1, b2):
         if b1 == b2:
-            b2 = (b2 + 1) % 10
+            raise ValueError("Boş sütunlar farklı olmalı (1. ve 2. boş sütun aynı)")
         chars = _square(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") + [".", "/"]  # 28 hücre
         top_cols = [c for c in range(10) if c not in (b1, b2)]           # 8 sütun
         enc, dec = {}, {}
@@ -656,10 +753,11 @@ class StraddlingCheckerboardOp(Operation):
             for c in range(10):
                 code = f"{pref}{c}"
                 enc[chars[i]] = code; dec[code] = chars[i]; i += 1
-        return enc, dec, b1, b2
+        return enc, dec
 
     def run(self, data, p):
-        enc, dec, b1, b2 = self._board(p["key"], p["blank1"], p["blank2"])
+        b1, b2 = p["blank1"], p["blank2"]
+        enc, dec = self._board(p["key"], b1, b2)
         if p["direction"] == "Encode":
             return "".join(enc.get(ch, "") for ch in data.upper())
         digits = "".join(c for c in data if c.isdigit())

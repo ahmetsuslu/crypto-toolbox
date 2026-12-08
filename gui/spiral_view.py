@@ -1,12 +1,14 @@
 """Spiral kodlama görselleştirici.
 
-Metnin ızgaraya satır-satır yerleşimini bir tabloda gösterir ve spiral okuma
+Metnin ızgaradaki yerleşimini bir tabloda gösterir ve spiral okuma
 yolunu renk gradyanıyla (koyu = ilk okunan, açık = son okunan) işaretler.
 Üstteki seçiciyle saat yönü (⟳) ve saat tersi (⟲) görünümü arasında geçilir.
 Altta iki okunuş da düz metin olarak görünür:
   • Satır-majör (ızgaraya yazıldığı gibi)
   • Spiral sıra (seçili yöne göre)
-Encode: satır-majör = girdi, spiral = çıktı.  Decode: tam tersi.
+Encode: satır-majör = girdi, spiral = çıktı.
+Decode: girdi SPİRAL sıradadır; karakterler spiral yol boyunca hücrelere yerleştirilir,
+satır-majör okunuş = çıktı (aracın Decode sonucu), spiral = girdi.
 """
 from __future__ import annotations
 
@@ -105,8 +107,15 @@ class SpiralView(QDialog):
         spiral_order = {rc: i for i, rc in enumerate(filled_spiral)}
         total = max(1, len(filled_spiral))
 
-        rowmajor_text = full[:m]
-        spiral_text = "".join(full[r * cols + c] for r, c in filled_spiral)
+        enc = (self._direction == "Encode")
+        if enc:
+            # girdi ızgaraya satır-majör yazılır, spiral sırayla okunur
+            cell = {(i // cols, i % cols): full[i] for i in range(m)}
+        else:
+            # Decode: girdi spiral sıradadır → spiral yol boyunca yerleştirilir (araçla aynı)
+            cell = {rc: full[i] for i, rc in enumerate(filled_spiral)}
+        rowmajor_text = "".join(cell[(i // cols, i % cols)] for i in range(m))
+        spiral_text = "".join(cell[rc] for rc in filled_spiral)
 
         self.info.setText(
             f"<b>{rows}×{cols} ızgara</b> · {n} karakter"
@@ -121,7 +130,7 @@ class SpiralView(QDialog):
                 it.setTextAlignment(Qt.AlignCenter)
                 it.setFont(gf)
                 if idx < m:
-                    ch = full[idx]
+                    ch = cell[(r, c)]
                     disp = {" ": "␣", "\n": "⏎", "\t": "⇥"}.get(ch, ch)
                     it.setText(disp)
                     si = spiral_order.get((r, c))
@@ -138,7 +147,6 @@ class SpiralView(QDialog):
         for r in range(rows):
             self.table.setRowHeight(r, 28)
 
-        enc = (self._direction == "Encode")
         self.rm_box.setTitle("Satır-majör (ızgaraya yazıldığı gibi)"
                              + (" — ENCODE girdisi" if enc else " — DECODE çıktısı"))
         self.sp_box.setTitle(f"Spiral sıra ({spin})"

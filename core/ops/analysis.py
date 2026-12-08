@@ -27,6 +27,24 @@ _ENG = {
 }
 
 
+_TR_UPPER = str.maketrans("iı", "İI")
+
+
+def _fold_upper(text):
+    """Harf sayımı için büyük harfe katlama; karakter SAYISINI değiştirmez.
+
+    str.upper() 'ı' ve 'i' harflerini tek 'I' yapar, 'ß' gibi harfleri iki sembole
+    ('SS') açar. Burada: metinde 'ı' ya da 'İ' varsa Türkçe eşleme (i→İ, ı→I) uygulanır;
+    büyük hâli tek karakter olmayan harf olduğu gibi bırakılır.
+    """
+    if "ı" in text or "İ" in text:
+        text = text.translate(_TR_UPPER)
+    up = text.upper()
+    if len(up) == len(text):
+        return up
+    return "".join(u if len(u) == 1 else ch for ch, u in ((ch, ch.upper()) for ch in text))
+
+
 class FrequencyOp(Operation):
     name = "Frekans analizi"
     category = "Analiz"
@@ -36,7 +54,7 @@ class FrequencyOp(Operation):
 
     def run(self, data, p):
         if p["mode"] == "Harf":
-            text = only_alpha(data).upper()
+            text = _fold_upper(only_alpha(data))
         else:
             text = data
         if not text:
@@ -53,7 +71,7 @@ class ICOp(Operation):
     description = "~0.067 İngilizce, ~0.038 rastgele. Vigenère anahtar uzunluğu için ipucu."
 
     def run(self, data, p):
-        text = only_alpha(data).upper()
+        text = _fold_upper(only_alpha(data))
         n = len(text)
         if n < 2:
             return "(en az 2 harf gerekli)"
@@ -71,8 +89,23 @@ class EntropyOp(Operation):
             return "(girdi boş)"
         c = Counter(data)
         n = len(data)
-        h = -sum((v / n) * math.log2(v / n) for v in c.values())
+        h = -sum((v / n) * math.log2(v / n) for v in c.values()) + 0.0   # -0.0 → 0.0
         return f"Entropi = {h:.4f} bit/karakter\nMaksimum = {math.log2(len(c)):.4f} bit (sembol çeşidi: {len(c)})"
+
+
+_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_LOWER = _UPPER.lower()
+# s kadar GERİ kaydırma tabloları. Yalnız A–Z / a–z eşlenir; ASCII dışı harfler
+# (ç, ş, İ, ª…), rakamlar ve noktalama olduğu gibi kalır.
+_CAESAR_TABLES = [str.maketrans(_UPPER + _LOWER,
+                                _UPPER[26 - s:] + _UPPER[:26 - s] + _LOWER[26 - s:] + _LOWER[:26 - s])
+                  for s in range(26)]
+_ATBASH_TABLE = str.maketrans(_UPPER + _LOWER, _UPPER[::-1] + _LOWER[::-1])
+
+
+def _caesar_shift(text, s):
+    """Caesar çözme: A–Z / a–z harflerini s konum geri kaydırır, gerisine dokunmaz."""
+    return text.translate(_CAESAR_TABLES[s % 26])
 
 
 class CaesarBruteOp(Operation):
@@ -80,13 +113,7 @@ class CaesarBruteOp(Operation):
     category = "Analiz"
 
     def run(self, data, p):
-        out = []
-        for s in range(26):
-            dec = "".join(
-                chr((ord(ch) - (65 if ch.isupper() else 97) - s) % 26 + (65 if ch.isupper() else 97))
-                if ch.isalpha() else ch for ch in data)
-            out.append(f"{s:2d}: {dec}")
-        return "\n".join(out)
+        return "\n".join(f"{s:2d}: {_caesar_shift(data, s)}" for s in range(26))
 
 
 class ChiSquareOp(Operation):
@@ -112,11 +139,14 @@ class ChiSquareOp(Operation):
 # --------------------------------------------------------------------------- #
 # Otomatik analiz ("Magic")
 # --------------------------------------------------------------------------- #
+_NONPRINTABLE_RE = re.compile(r"[^\x20-\x7e\r\n\t]")
+
+
 def _printable_ratio(text: str) -> float:
+    """Yazdırılabilir ASCII (32–126) ile satır sonu/sekme karakterlerinin oranı."""
     if not text:
         return 0.0
-    good = sum(1 for c in text if 32 <= ord(c) < 127 or c in "\r\n\t")
-    return good / len(text)
+    return (len(text) - len(_NONPRINTABLE_RE.findall(text))) / len(text)
 
 
 _COMMON_BIGRAMS = {
@@ -126,9 +156,6 @@ _COMMON_BIGRAMS = {
     "ro", "ic", "ne", "ea", "ra", "ce", "li", "ch", "ll", "be", "ma", "si",
     "om", "ur",
 }
-_COMMON_WORDS = ("the", "and", "ing", "ion", "that", "for", "you", "with",
-                 "are", "his", "this", "but", "not", "have", "from", "word",
-                 "was", "one", "all", "were", "when", "there", "which", "their")
 _COMMON_TRIGRAMS = {
     "the", "and", "ing", "her", "ere", "ent", "tha", "nth", "was", "eth",
     "for", "dth", "hat", "she", "ion", "int", "his", "sth", "ers", "ver",
@@ -137,43 +164,139 @@ _COMMON_TRIGRAMS = {
     "out", "hin", "igh", "ive", "ght", "ngt", "men", "ess", "ome", "ead",
 }
 _ENG_NORM = math.sqrt(sum((v / 100) ** 2 for v in _ENG.values()))
+_ENG_P = tuple((c, v / 100) for c, v in _ENG.items())
+_TOKEN_RE = re.compile(r"[a-z]+")
+
+#: Bir çıktının "İngilizce düz metin" sayılması için gereken en düşük _english_score.
+#: (Gerçek cümle ≳ 0.8, kısa gerçek İngilizce ≳ 0.6, İngilizce frekanslı harf çorbası ≈ 0.1.)
+_EN_MIN = 0.45
+#: Sıralamada zincirin her EK adımı için küçük skor cezası (yakın skorda kısa zincir öne gelir).
+_STEP_PENALTY = 0.01
+#: `other` listesinde (İngilizce olmayan okunur çıktılar) her EK adımın okunurluktan düşülen
+#: cezası. Bu listede dil skoru ayırt edici değildir (harf çorbası, gerçek hex anahtarın/WIF'in
+#: üstüne çıkar); skor 0.5 · (okunurluk − ceza)'dır — `ranked` ölçeğinin dil katkısı 0 sayılmış
+#: hâli, yani en çok 0.5. Okunurluk 0.95–1.0 aralığında olduğundan ceza tam bir kademe kaydırır:
+#: az adımlı çıktı her zaman çok adımlının önündedir.
+_OTHER_STEP_PENALTY = 0.05
+
+# Kelime kapsama kredileri: bitişik (boşluksuz) metnin İÇİNDE bulunan kısa kelimeler
+# tesadüfe çok açıktır, bu yüzden harf başına daha az sayılır (2 harf ×0.3, 3 ×0.6, 4 ×0.9).
+_CRED2, _CRED3, _CRED4 = 0.6, 1.8, 3.6
+
+
+def _word_cover(tok):
+    """Bitişik harf dizisinin sözlük kelimeleriyle kapsanan (ağırlıklı) harf sayısı.
+
+    Dinamik programlama: en iyi[i] = ilk i harfin en yüksek kapsaması. Önek kümeleri
+    (_WPRE3/5/7) uzun kelime denemelerini erken keser → harf çorbasında hızlıdır.
+    """
+    words, pre3, pre5, pre7 = _WORDS, _WPRE3, _WPRE5, _WPRE7
+    n = len(tok)
+    best = [0.0] * (n + 1)
+    for i in range(n - 1):
+        b = best[i]
+        if b > best[i + 1]:
+            best[i + 1] = b
+        if tok[i:i + 2] in words and b + _CRED2 > best[i + 2]:
+            best[i + 2] = b + _CRED2
+        rem = n - i
+        if rem < 3:
+            continue
+        p3 = tok[i:i + 3]
+        if p3 in words and b + _CRED3 > best[i + 3]:
+            best[i + 3] = b + _CRED3
+        if rem < 4 or p3 not in pre3:
+            continue
+        if tok[i:i + 4] in words and b + _CRED4 > best[i + 4]:
+            best[i + 4] = b + _CRED4
+        if rem < 5:
+            continue
+        p5 = tok[i:i + 5]
+        if p5 in words and b + 5 > best[i + 5]:
+            best[i + 5] = b + 5
+        if rem < 6 or p5 not in pre5:
+            continue
+        if tok[i:i + 6] in words and b + 6 > best[i + 6]:
+            best[i + 6] = b + 6
+        if rem < 7:
+            continue
+        p7 = tok[i:i + 7]
+        if p7 in words and b + 7 > best[i + 7]:
+            best[i + 7] = b + 7
+        if rem < 8 or p7 not in pre7:
+            continue
+        for k in range(8, min(_WMAX, rem) + 1):
+            if tok[i:i + k] in words and b + k > best[i + k]:
+                best[i + k] = b + k
+    return max(best[n], best[n - 1])
 
 
 def _english_score(text: str) -> float:
-    """0..1 arası İngilizce-benzerlik: frekans korelasyonu + bigram + kelime."""
+    """0..1 arası İngilizce-benzerlik: kelime kapsama + n-gram + harf frekansı.
+
+    Ana ölçüt, harflerin gömülü sık-kelime listesiyle (_WORDS) KAPSANMA oranıdır;
+    boşluksuz metin dinamik programlamayla kelimelere bölünür. Her ölçütten
+    "İngilizce frekanslı rastgele harf" taban değeri çıkarılır; böylece harf çorbası
+    (transpozisyon çıktısı, yanlış anahtarlı çözüm) düşük, gerçek metin yüksek puan alır.
+    """
     low = text.lower()
     n = len(low)
     if n == 0:
         return 0.0
-    letters = [c for c in low if c.isalpha()]
-    if len(letters) < 3:
+    toks = _TOKEN_RE.findall(low)
+    L = 0
+    for t in toks:
+        L += len(t)
+    if L < 3:
         return 0.0
-    L = len(letters)
-    freq = Counter(letters)
 
-    # 1) harf frekansı ile kosinüs benzerliği (İngilizce ≈ 1.0, rastgele ≈ 0.7)
-    dot = sum((freq.get(c, 0) / L) * (_ENG[c] / 100) for c in _ENG)
-    obs_norm = math.sqrt(sum((freq.get(c, 0) / L) ** 2 for c in _ENG))
-    cos = dot / (obs_norm * _ENG_NORM) if obs_norm else 0.0
+    # 1) kelime kapsama (taban ≈ 0.15 harf çorbası, ≥ 0.85 gerçek metin)
+    words = _WORDS
+    cov = 0.0
+    nbg = ntg = 0          # harf bigram/trigram sayıları (yalnız belirteç içi)
+    for t in toks:
+        lt = len(t)
+        nbg += lt - 1
+        if lt > 2:
+            ntg += lt - 2
+        if t in words or t == "a" or t == "i":
+            cov += lt       # ayraçla ayrılmış tam kelime: tam kredi
+        elif lt > 3:
+            cov += _word_cover(t)
+    cov_s = max(0.0, min(1.0, (cov / L - 0.15) / 0.70))
 
-    # 2) yaygın trigram oranı (en güçlü ayırt edici; harf-çorbasını eler)
-    # payda alt sınırı: kısa metinde tek şanslı trigram skoru patlatmasın
-    tg = sum(1 for i in range(len(low) - 2) if low[i:i + 3] in _COMMON_TRIGRAMS)
-    tg_score = min(1.0, tg / max(4.0, 0.06 * len(low)))
+    # 2) harf frekansı ile kosinüs benzerliği (İngilizce ≈ 0.9+, düz dağılım ≈ 0.7)
+    dot = sq = 0.0
+    count = low.count
+    for c, e in _ENG_P:
+        f = count(c)
+        if f:
+            dot += f * e
+            sq += f * f
+    cos = dot / (math.sqrt(sq) * _ENG_NORM) if sq else 0.0
+    cos_s = max(0.0, min(1.0, (cos - 0.60) / 0.30))
 
-    # 3) yaygın bigram oranı (İngilizce ≈ 0.22+)
-    bg = sum(1 for i in range(len(low) - 1) if low[i:i + 2] in _COMMON_BIGRAMS)
-    bg_score = min(1.0, bg / max(4.0, 0.22 * len(low)))
+    # 3) yaygın bigram/trigram ORANI (harf n-gram sayısına göre). Kısa metinde tek şanslı
+    #    eşleşme skoru patlatmasın diye taban oranına doğru çekilir (K sözde-gözlem).
+    bg = sum(map(count, _COMMON_BIGRAMS))
+    tg = sum(map(count, _COMMON_TRIGRAMS))
+    K = 12.0
+    bg_s = max(0.0, min(1.0, ((bg + 0.24 * K) / (nbg + K) - 0.26) / 0.16))
+    tg_s = max(0.0, min(1.0, ((tg + 0.025 * K) / (ntg + K) - 0.03) / 0.09))
 
-    # 4) yaygın kelime eşleşmeleri
-    w = sum(low.count(x) for x in _COMMON_WORDS)
-    w_score = min(1.0, w * 0.12)
+    # 4) harf + boşluk yoğunluğu (rakam/sembol gürültüsünü cezalandırır; boşluk ceza değildir)
+    lf = (L + sum(map(str.isspace, low))) / n
 
-    # 5) harf yoğunluğu (rakam/sembol gürültüsünü cezalandırır)
-    lf = L / n
+    return max(0.0, min(1.0, (0.70 * cov_s + 0.12 * tg_s + 0.08 * bg_s + 0.10 * cos_s)
+                        * lf * math.sqrt(lf)))
 
-    return max(0.0, min(1.0, 0.40 * tg_score + 0.20 * bg_score + 0.18 * cos
-                        + 0.12 * w_score + 0.10 * lf))
+
+def _readable_ratio(text: str) -> float:
+    """Okunur karakter oranı; _printable_ratio'dan farkı ASCII dışı harfleri (ç, ş, é…) de sayar."""
+    if not text:
+        return 0.0
+    good = sum(1 for c in text if (c.isprintable() and c != "\ufffd") or c in "\r\n\t")
+    return good / len(text)
 
 
 def _try_text(fn):
@@ -212,16 +335,58 @@ def _pad64(x):
     return x + "=" * ((4 - len(x) % 4) % 4)
 
 
-def _best_caesar(text):
-    best = (None, -1, 0)
+#: Bu boyuttan uzun metinlerde tek bir adım (25 kaydırma, bir anahtarın tüm şifreleri…)
+#: hissedilir sürer; durdurma isteği böyle adımların İÇİNDE de yoklanır.
+_SLOW_LEN = 4096
+
+
+#: Zaman bütçeli Otomatik analizde (Magic) bu boyuttan uzun metnin Caesar kaydırması bir ÖRNEK
+#: üzerinden seçilir (25 kez tüm metni skorlamak yerine). Kaydırma metnin her yerinde aynıdır;
+#: çözüm yine TÜM metne uygulanır. Tam Brute-Force örnek kullanmaz (tüm metni skorlar).
+_CAESAR_SAMPLE = 4096
+#: Örneğin dilim sayısı: dilimler metne eşit aralıklarla yayılır; böylece metnin bir bölümü
+#: (hex başlık/son, gömülü Base64 bloğu…) harf-metni olmasa da karar geri kalanından gelir.
+_CAESAR_SAMPLE_PARTS = 32
+
+
+def _caesar_sample(text):
+    """Uzun metne eşit aralıklarla yayılmış küçük dilimlerden ≈ _CAESAR_SAMPLE karakterlik örnek."""
+    n = len(text)
+    if n <= _CAESAR_SAMPLE:
+        return text
+    parts = _CAESAR_SAMPLE_PARTS
+    k = (_CAESAR_SAMPLE - (parts - 1)) // parts         # dilim boyu (araya birer boşluk girer)
+    starts = [i * (n - k) // (parts - 1) for i in range(parts)]     # ilki 0, sonuncusu n - k
+    return " ".join(text[a:a + k] for a in starts)
+
+
+def _best_caesar(text, should_stop=None, full=False):
+    """En İngilizce Caesar kaydırması: (metin, skor, kaydırma).
+
+    Uzun metinde kaydırma bir örnek (_caesar_sample) üzerinden seçilir ve skor o örneğin
+    skorudur; full=True ise (Tam Brute-Force) her kaydırmada TÜM metin skorlanır.
+    Dönen metin her zaman TÜM metnin çözümüdür.
+    should_stop verilirse uzun metinde her kaydırmadan önce yoklanır; durdurma
+    istenmişse yarım sonuç yerine (None, -1, 0) döner.
+    """
+    poll = should_stop if (should_stop is not None and len(text) >= _SLOW_LEN) else None
+    sample = text if full else _caesar_sample(text)
+    best_sc, best_s = -1, 0
     for s in range(1, 26):
-        dec = "".join(
-            chr((ord(ch) - (65 if ch.isupper() else 97) - s) % 26 + (65 if ch.isupper() else 97))
-            if ch.isalpha() else ch for ch in text)
-        sc = _english_score(dec)
-        if sc > best[1]:
-            best = (dec, sc, s)
-    return best
+        if poll is not None and poll():
+            return (None, -1, 0)
+        sc = _english_score(_caesar_shift(sample, s))
+        if sc > best_sc:
+            best_sc, best_s = sc, s
+    return (_caesar_shift(text, best_s), best_sc, best_s)
+
+
+def _caesar_shift_of(src, dec):
+    """Bir Caesar çözümünde kullanılan (geri) kaydırma; ilk A–Z / a–z harfinden okunur."""
+    for a, b in zip(src, dec):
+        if a.isascii() and a.isalpha():
+            return (ord(a) - ord(b)) % 26
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -324,43 +489,59 @@ def _dec_rot13(t):
 def _dec_atbash(t):
     if not _alpha_ok(t):
         raise ValueError
-    return "".join(chr(155 - ord(c)) if c.isupper() else chr(219 - ord(c)) if c.islower() else c
-                   for c in t)
+    return t.translate(_ATBASH_TABLE)     # yalnız A–Z / a–z; ASCII dışı harfler aynen kalır
 
 
-def _dec_caesar(t):
+def _dec_caesar(t, should_stop=None, full=False):
     if not _alpha_ok(t):
         raise ValueError
-    dec, _sc, _sh = _best_caesar(t)
+    dec, _sc, _sh = _best_caesar(t, should_stop, full)
     if dec is None:
         raise ValueError
     return dec
 
 
-# (ad, fonksiyon) — zincirlemenin her katmanında bu liste kullanılır
+_CAESAR_NAME = "Caesar / ROT-N"
+#: Kaydırmalı çözücüler (her harf-metnine uygulanabildikleri için aramada ayrı ele alınır)
+_SHIFTS = frozenset(("ROT13", "Atbash", _CAESAR_NAME))
+
+# (ad, fonksiyon) — zincirlemenin her katmanında bu liste kullanılır. Adlar araç ağacındaki
+# GERÇEK araç adlarıdır (ipucunda/akışta görülen adım aynı adla bulunup yeniden kurulabilsin);
+# aynı aracın varyantı (URL-güvenli Base64, b85…) adım parametresinde yazar (_DECODER_PARAMS).
 DECODERS = [
-    ("Base64", _dec_b64), ("Base64 (URL-safe)", _dec_b64url), ("Base32", _dec_b32),
-    ("Base16 / Hex", _dec_hex), ("Base58", _dec_b58), ("ASCII85", _dec_a85),
-    ("Base85 (b85)", _dec_b85), ("Base45", _dec_b45), ("İkili (binary)", _bin_decode),
-    ("Sekizli (octal)", _oct_decode), ("Ondalık", _dec_decode), ("Mors kodu", _dec_morse),
-    ("A1Z26", _dec_a1z26), ("Harf→rakam→bignum", _dec_letter_bigint),
-    ("a/b ikili → metin", _dec_ab_binary),
-    ("ROT13", _dec_rot13), ("Atbash", _dec_atbash), ("Caesar", _dec_caesar),
+    ("Base64", _dec_b64), ("Base64", _dec_b64url), ("Base32", _dec_b32),
+    ("Base16 / Hex", _dec_hex), ("Base58 (Bitcoin)", _dec_b58), ("ASCII85 / Base85", _dec_a85),
+    ("ASCII85 / Base85", _dec_b85), ("Base45", _dec_b45), ("İkili (Binary)", _bin_decode),
+    ("Sekizli (Octal)", _oct_decode), ("Ondalık (char kodları)", _dec_decode),
+    ("Mors kodu", _dec_morse), ("A1Z26", _dec_a1z26),
+    ("★ Harf→rakam→büyük tamsayı→bayt (tek adım)", _dec_letter_bigint),
+    ("İki sembollü ikili (a/b → metin)", _dec_ab_binary),
+    ("ROT13", _dec_rot13), ("Atbash", _dec_atbash), (_CAESAR_NAME, _dec_caesar),
 ]
 
-# Zincir çözücülerinin (varsa) sabit parametreleri — tooltip'te gösterilir
+# Çözücülerin (varsa) sabit parametreleri, fonksiyona göre — ipucunda/akışta gösterilir
 _DECODER_PARAMS = {
-    "Harf→rakam→bignum": "alfabe=oabcdefghi, big-endian",
-    "a/b ikili → metin": "a=0, b=1, 8 bit/grup",
-    "Caesar": "en iyi kaydırma (otomatik)",
+    _dec_b64url: "URL-güvenli alfabe",
+    _dec_a85: "tür=ASCII85",
+    _dec_b85: "tür=Base85 (b85)",
+    _dec_letter_bigint: "alfabe=oabcdefghi, big-endian",
+    _dec_ab_binary: "a=0, b=1, 8 bit/grup",
 }
 
 
-def _dparams(name):
-    return _DECODER_PARAMS.get(name, "—")
+def _step_params(name, fn, src, out):
+    """Bir çözücü adımının parametre metni ("—" = parametresiz). Caesar'da bulunan kaydırma."""
+    if name == _CAESAR_NAME:
+        return f"kaydırma={_caesar_shift_of(src, out)}" if out else "—"
+    return _DECODER_PARAMS.get(fn, "—")
 
 
-def _short(t, n=None):
+def _labeled(name, params):
+    """İlk tur satırının etiketi: aynı aracın varyantları parametresiyle ayırt edilir."""
+    return name if params == "—" else f"{name} [{params}]"
+
+
+def _short(t):
     # Kısaltma YOK — yalnız satır sonlarını görünür kıl (çıktı asla budanmaz)
     return t.replace("\n", "⏎")
 
@@ -368,16 +549,20 @@ def _short(t, n=None):
 class AutoAnalyzeOp(Operation):
     name = "★ Otomatik analiz (Magic)"
     category = "Analiz"
-    description = ("Girdiyi tüm çözücülerden geçirir ve her dalı (ara sonuç iyi "
-                   "görünmese bile) sonraki adımda genişletir — tüm permütasyonlar, "
-                   "derinlik 1–20. Bir adaya tıklayınca tüm akış açılır.")
+    description = ("Girdiyi kodlama çözücülerinden geçirir ve her dalı (ara sonuç iyi "
+                   "görünmese bile) sonraki adımda genişletir — derinlik 1–20. Kaydırmalı "
+                   "şifreler (ROT13/Atbash/Caesar) ilk katmanda ve her zincirin son adımı "
+                   "olarak denenir. Anahtarlı şifreler burada denenmez (onlar Tam Brute-Force "
+                   "penceresindedir). Bir adaya tıklayınca tüm akış açılır.")
 
     def params(self):
         return [Param("depth", "Zincir derinliği (1–20)", "int", default=3,
                       minimum=1, maximum=20,
-                      help="Her katmanda TÜM çözücüler denenir ve her dal (iyi/kötü ayırt "
-                           "etmeksizin) bir sonraki katmanda genişletilir. İyi sonuç 20. "
-                           "adımda çıkabilir. Yüksek derinlik yavaş olabilir (zaman bütçeli).")]
+                      help="Her katmanda kodlama çözücüleri denenir ve her dal (iyi/kötü ayırt "
+                           "etmeksizin) bir sonraki katmanda genişletilir. Kaydırmalı şifreler "
+                           "(ROT13/Atbash/Caesar) ilk katmanda tam, sonraki katmanlarda yalnız "
+                           "zincirin son adımı olarak denenir. İyi sonuç 20. adımda çıkabilir. "
+                           "Yüksek derinlik yavaş olabilir (zaman bütçeli).")]
 
     def run(self, data, p):
         return self._format(self._analyze(data, p))
@@ -387,6 +572,7 @@ class AutoAnalyzeOp(Operation):
         return self._analyze(data, p)
 
     def _analyze(self, data, p):
+        t0 = time.monotonic()   # zaman bütçesi tüm analizi (profil + ilk tur dahil) kapsar
         s = data.strip()
         if not s:
             return {"empty": True, "profile": [], "note": "", "ranked": [], "brute": [],
@@ -412,96 +598,80 @@ class AutoAnalyzeOp(Operation):
         profile.append("Karakter kümesi ipuçları: " + (", ".join(klass) if klass else "belirgin değil"))
 
         c = Counter(data)
-        h = -sum((v / len(data)) * math.log2(v / len(data)) for v in c.values())
+        h = -sum((v / len(data)) * math.log2(v / len(data)) for v in c.values()) + 0.0
         profile.append(f"Shannon entropisi: {h:.3f} bit/karakter (yüksek≈şifreli/sıkıştırılmış)")
-        alpha = only_alpha(data).upper()
+        alpha = _fold_upper(only_alpha(data))
         if len(alpha) >= 2:
             cc = Counter(alpha)
             ic = sum(v * (v - 1) for v in cc.values()) / (len(alpha) * (len(alpha) - 1))
             hint = "monoalfabetik/düz metin" if ic > 0.06 else "polialfabetik/rastgele"
             profile.append(f"Index of Coincidence: {ic:.4f} → {hint}")
 
-        low = s.lower()
-        sclean = re.sub(r"\s", "", s)
         best = {}   # metin -> (steps, skor) ; steps = [(algo, parametre, sonuç), ...]
-        SHIFTS = {"ROT13", "Atbash", "Caesar"}
         base_en = _english_score(s)
 
-        # Canlı ilerleme geri-çağrısı (ayrı pencere için). Yoksa boş işlem.
-        cb = p.get("progress")
-
-        def emit(msg):
-            if cb:
-                cb(msg)
-
-        def _pv(t):
-            t = t.replace("\n", "⏎")
-            return t if len(t) <= 70 else t[:70] + "…"
-
-        def score_of(t):
-            return _printable_ratio(t) * 0.5 + _english_score(t) * 0.5
-
-        def record(steps, text, min_pr=0.6, min_en=0.0, is_shift=False):
+        def record(steps, text, is_shift=False):
             if not text or text == s:
                 return
+            # Çöp: girdiye göre çok kısa (1–2 karakterlik) çıktı aday değildir
+            if len(text.strip()) < 3 and len(s) > 8:
+                return
             en = _english_score(text)
-            if is_shift and en < max(0.5, base_en + 0.05):
+            # Kaydırmalı şifre her harf-metnine uygulanır; yalnız İngilizceye dönüşen sonuç adaydır
+            if is_shift and en < max(_EN_MIN, base_en + 0.05):
                 return
-            if _printable_ratio(text) < min_pr or en < min_en:
+            pr = _printable_ratio(text)
+            if pr < 0.6:
                 return
-            sc = score_of(text)
+            # Çöp: bozuk çözüm (U+FFFD içeriyor), büyük kısmı okunur değil ve İngilizce de değil.
+            # (Çoğu okunur olan — ör. Latin-1/cp1254 kodlu Türkçe — metinler aday kalır.)
+            if pr < 0.8 and en < 0.3 and "\ufffd" in text:
+                return
+            sc = max(0.0, pr * 0.5 + en * 0.5 - _STEP_PENALTY * (len(steps) - 1))
             prev = best.get(text)
             if prev is None or sc > prev[1]:
                 best[text] = (steps, sc)
-                if prev is None:
-                    chain = " → ".join(st[0] for st in steps)
-                    emit(f"   ✓ elde edildi  [{chain}]  →  {_pv(text)}")
 
-        intensive = p.get("intensive", True)
-        do_brute = p.get("brute", False)
         depth = max(1, min(20, int(p["depth"])))
+        # Arayüzde olmayan ayarlar (varsayılanlarıyla çalışır): düğüm ve süre bütçesi.
         max_nodes = int(p.get("max_nodes", 20000))
         time_budget = float(p.get("time_budget", 3.0))
-        decoders = DECODERS if intensive else [d for d in DECODERS if d[0] not in SHIFTS]
-        decoders_deep = [d for d in decoders if d[0] not in SHIFTS]
-
-        # İlk tur: TÜM çözücüleri girdiye bir kez uygula (sonucu ne olursa olsun) —
-        # brute-force'un gerçekten tüm algoritmaları denediği görünür olsun.
-        emit("İlk tur — tüm çözücüler girdiye uygulanıyor:")
-        sweep = []
-        for name, fn in DECODERS:
-            t = _try_text(lambda fn=fn: fn(s))
-            sweep.append((name, t))
-            emit(f"   · {name}: " + (_pv(t) if t is not None else "(uygulanamadı)"))
 
         # Permütasyon araması: her katmanda çözücüler, her dal (iyi/kötü ayırt
-        # etmeksizin) genişletilir. Kaydırmalı şifreler (ROT13/Atbash/Caesar) yalnız
-        # 1. katmanda denenir; derin katmanlarda yapısal çözücülere yer açılır.
-        # Yalnız geçersiz/önceden görülen metinler elenir; düğüm/zaman bütçesiyle sınırlı.
-        t0 = time.monotonic()
+        # etmeksizin) genişletilir. Kaydırmalı şifreler (ROT13/Atbash/Caesar) 1. katmanda
+        # tam (sonuçları genişletilir), derin katmanlarda yalnız UÇ ADIM olarak denenir:
+        # sonuç kaydedilir ama genişletilmez (Base64 → ROT13 gibi zincirler bulunur,
+        # dallanma patlamaz). Yalnız geçersiz/önceden görülen metinler elenir;
+        # düğüm/zaman bütçesiyle sınırlı.
+        # 1. katman aynı zamanda "İlk tur" dökümüdür (sweep): her çözücü girdiye yalnız BİR
+        # kez uygulanır, sonucu (uygulanamasa da) listelenir ve bütçe bu turu da kapsar.
         nodes = 0
         truncated = False
         seen = {s}
+        sweep = []
         frontier = [([], s)]  # (steps, text)
-        emit(f"Zincir araması başlıyor (derinlik {depth})…")
         for _level in range(depth):
-            use = decoders if _level == 0 else decoders_deep
-            emit(f"{_level + 1}. katman taranıyor… ({len(frontier)} dal)")
             nxt = []
             for steps, text in frontier:
                 if not text:
                     continue
-                for name, fn in use:
+                for name, fn in DECODERS:
                     if nodes >= max_nodes or (time.monotonic() - t0) > time_budget:
                         truncated = True
                         break
                     nodes += 1
                     t2 = _try_text(lambda fn=fn, text=text: fn(text))
+                    params = _step_params(name, fn, text, t2)
+                    if _level == 0:
+                        sweep.append((_labeled(name, params), t2))
                     if t2 is None or t2 in seen:
                         continue
+                    is_shift = name in _SHIFTS
+                    nsteps = steps + [(name, params, t2)]
+                    record(nsteps, t2, is_shift=is_shift)
+                    if is_shift and _level > 0:
+                        continue        # uç adım: genişletilmez (seen'e de girmez)
                     seen.add(t2)
-                    nsteps = steps + [(name, _dparams(name), t2)]
-                    record(nsteps, t2, is_shift=(name in SHIFTS))
                     nxt.append((nsteps, t2))
                 if truncated:
                     break
@@ -511,128 +681,19 @@ class AutoAnalyzeOp(Operation):
         if "%" in s:
             t = _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace"))
             if t and t not in seen:
-                record([("URL decode", "—", t)], t)
+                record([("URL kodlama", "—", t)], t)
         if truncated:
             profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm); derinlik tam taranamadı — "
                            f"süreyi/derinliği artırabilirsiniz.")
 
-        # ---- tam brute-force: parametrik + anahtarlı (yalnız ayrı pencereden) ----
-        key = (p.get("key") or "").strip()
-        keyshort = key if len(key) <= 16 else key[:16] + "…"
-        raw = []  # (algo, parametre, metin)
-        if do_brute:
-            import math as _math
-            from .classical import (AffineOp, RailFenceOp, ScytaleOp, VigenereOp,
-                                     BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
-                                     PlayfairOp, FourSquareOp, ColumnarOp, ADFGVXOp,
-                                     SubstitutionOp)
-            from .bitwise import XOROp
-            nlen = len(sclean) or 2
-
-            def best_param(make, values):
-                bp = None
-                for v in values:
-                    t = _try_text(lambda v=v: make(v))
-                    if not t:
-                        continue
-                    e = _english_score(t)
-                    if bp is None or e > bp[0]:
-                        bp = (e, v, t)
-                return bp
-
-            emit("Parametrik şifreler (Affine/Rail Fence/Scytale) tüm parametrelerle deneniyor…")
-            aff = best_param(
-                lambda ab: AffineOp().run(data, {"direction": "Decode", "a": ab[0], "b": ab[1]}),
-                [(a, b) for a in range(1, 26) if _math.gcd(a, 26) == 1 for b in range(26)])
-            if aff:
-                raw.append(("Affine", f"a={aff[1][0]}, b={aff[1][1]} (en İngilizce)", aff[2]))
-                emit(f"   · Affine [a={aff[1][0]}, b={aff[1][1]}]  →  {_pv(aff[2])}")
-            rf = best_param(lambda n: RailFenceOp().run(data, {"direction": "Decode", "rails": n, "offset": 0}),
-                            range(2, min(26, nlen)))
-            if rf:
-                raw.append(("Rail Fence", f"ray={rf[1]} (en İngilizce)", rf[2]))
-                emit(f"   · Rail Fence [ray={rf[1]}]  →  {_pv(rf[2])}")
-            scy = best_param(lambda n: ScytaleOp().run(data, {"direction": "Decode", "cols": n}),
-                             range(2, min(26, nlen)))
-            if scy:
-                raw.append(("Scytale", f"sütun={scy[1]} (en İngilizce)", scy[2]))
-                emit(f"   · Scytale [sütun={scy[1]}]  →  {_pv(scy[2])}")
-
-            if key:
-                emit(f"Anahtarlı şifreler deneniyor (anahtar: {keyshort})…")
-
-                def keyed(algo, params, fn, min_en=0.80, min_pr=0.6):
-                    t = _try_text(fn)
-                    if t:
-                        record([(algo, params, t)], t, min_pr=min_pr, min_en=min_en)
-                        raw.append((algo, params, t))
-                        emit(f"   · {algo} [{params}]  →  {_pv(t)}")
-
-                kp = f"anahtar={keyshort}"
-                keyed("Vigenère", kp, lambda: VigenereOp().run(data, {"direction": "Decode", "key": key}))
-                keyed("Beaufort", kp, lambda: BeaufortOp().run(data, {"direction": "Decode", "key": key}))
-                keyed("Autokey", kp, lambda: AutokeyOp().run(data, {"direction": "Decode", "key": key}))
-                keyed("Playfair", kp, lambda: PlayfairOp().run(data, {"direction": "Decode", "key": key, "filler": "X"}))
-                keyed("Sütun transpozisyonu", kp, lambda: ColumnarOp().run(data, {"direction": "Decode", "key": key, "pad": ""}))
-                keyed("Four-square", f"anahtar×2={keyshort}", lambda: FourSquareOp().run(data, {"direction": "Decode", "key1": key, "key2": key}))
-                keyed("ADFGVX", kp, lambda: ADFGVXOp().run(data, {"direction": "Decode",
-                      "square": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "key": key}))
-                if key.isdigit():
-                    keyed("Gronsfeld", kp, lambda: GronsfeldOp().run(data, {"direction": "Decode", "key": key}))
-                if len(set(only_alpha(key).upper())) == 26:
-                    keyed("Basit yerine koyma", kp, lambda: SubstitutionOp().run(data, {"direction": "Decode", "key": key}))
-
-                # Bifid: tüm periyotlar
-                bif_best = None
-                for per in [0] + list(range(2, 21)):
-                    t = _try_text(lambda per=per: BifidOp().run(data, {"direction": "Decode", "key": key, "period": per}))
-                    if not t:
-                        continue
-                    pr = f"anahtar={keyshort}, periyot={per}"
-                    record([("Bifid", pr, t)], t, min_en=0.80)
-                    emit(f"   · Bifid [periyot={per}]  →  {_pv(t)}")
-                    e = _english_score(t)
-                    if bif_best is None or e > bif_best[0]:
-                        bif_best = (e, per, t)
-                    if per == 0:
-                        raw.append(("Bifid", pr, t))
-                if bif_best and bif_best[1] != 0:
-                    raw.append(("Bifid", f"anahtar={keyshort}, periyot={bif_best[1]} (en İngilizce)", bif_best[2]))
-
-                keyed("XOR", f"anahtar={keyshort}, UTF-8 girdi",
-                      lambda: XOROp().run(data, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}),
-                      min_en=0.0, min_pr=0.9)
-                if set(sclean) <= set("0123456789abcdefABCDEF") and len(sclean) % 2 == 0:
-                    keyed("XOR", f"anahtar={keyshort}, Hex girdi",
-                          lambda: XOROp().run(data, {"key": key, "key_fmt": "UTF-8", "in_fmt": "Hex", "out_fmt": "UTF-8"}),
-                          min_en=0.0, min_pr=0.9)
-                try:
-                    from .modern import AESOp, _HAVE
-                    if _HAVE and len(key.encode("utf-8")) in (16, 24, 32):
-                        for fmt in ("Base64", "Hex"):
-                            keyed("AES-ECB", f"anahtar={keyshort}, {fmt} girdi",
-                                  lambda f=fmt: AESOp().run(data, {"direction": "Decrypt", "key": key,
-                                      "key_fmt": "UTF-8", "mode": "ECB", "iv": "", "iv_fmt": "Hex",
-                                      "padding": True, "in_fmt": f, "out_fmt": "UTF-8"}),
-                                  min_en=0.0, min_pr=0.9)
-                except Exception:
-                    pass
-
         ranked = sorted([(sc, steps) for _txt, (steps, sc) in best.items()],
-                        key=lambda x: x[0], reverse=True)
+                        key=lambda x: (-x[0], len(x[1])))
         note = (f"Girdi zaten anlamlı metin görünüyor (okunabilirlik %{base_en*100:.0f})."
                 if base_en >= 0.5 else "")
-        seen2, brute = set(), []
-        for algo, params, txt in raw:
-            if txt in seen2:
-                continue
-            seen2.add(txt)
-            brute.append((algo, params, txt))
-
-        top = p.get("top")
+        # "brute" ve "top" eski tüketiciler için sabit durur: Magic anahtarlı/parametrik
+        # deneme yapmaz (o iş Tam Brute-Force'tadır) ve aday listesini kırpmaz.
         return {"empty": False, "profile": profile, "note": note,
-                "ranked": ranked, "brute": brute, "input": s, "sweep": sweep,
-                "top": None if top is None else int(top)}
+                "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None}
 
     @staticmethod
     def _format(st):
@@ -643,20 +704,14 @@ class AutoAnalyzeOp(Operation):
             out += ["", "Not: " + st["note"]]
         out += ["", "=== OLASI ÇÖZÜMLER (skora göre) ==="]
         if not st["ranked"]:
-            out.append("(anlamlı bir kod çözme bulunamadı — brute-force bölümüne bakın)")
+            out.append("(anlamlı bir kod çözme bulunamadı)")
         else:
-            items = st["ranked"] if st["top"] is None else st["ranked"][:st["top"]]
-            for score, steps in items:
+            for score, steps in st["ranked"]:
                 final = steps[-1][2]
                 out.append(f"[{score*100:5.1f}%] {_short(final)}")
                 for i, (algo, params, res) in enumerate(steps, 1):
                     pstr = f" [{params}]" if params and params != "—" else ""
-                    out.append(f"      {i}. {algo}{pstr} → {_short(res, 90)}")
-        if st["brute"]:
-            out += ["", "=== BRUTE-FORCE DENEMELERİ (anahtarlı + parametrik, ham) ==="]
-            for algo, params, txt in st["brute"]:
-                pstr = f" [{params}]" if params and params != "—" else ""
-                out.append(f"• {algo}{pstr} → {_short(txt)}")
+                    out.append(f"      {i}. {algo}{pstr} → {_short(res)}")
         if st.get("sweep"):
             ok_n = sum(1 for _n, r in st["sweep"] if r is not None)
             out += ["", f"=== İLK TUR — tüm çözücüler girdiye ({ok_n}/{len(st['sweep'])}) ==="]
@@ -716,14 +771,58 @@ BRUTE_FAMILIES = [
 ]
 
 
+#: `other` listesinin (İngilizce eşiğini geçemeyen ama okunur çıktılar) bellek üst sınırı.
+#: Yalnız bu listeyi sınırlar; aramayı kesmez (dolunca sonuçta other_truncated=True).
+_MAX_OTHER = 200_000
+
+_HEX_BODY_RE = re.compile(r"(?:[0-9a-fA-F]{2})+")
+_B64_BODY_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+
+def _byte_forms(text):
+    """Metnin geçerli BAYT yorumları: [(format, temizlenmiş gövde)] — Hex ve/veya Base64."""
+    body = re.sub(r"\s", "", text)
+    out = []
+    if len(body) >= 4:
+        if _HEX_BODY_RE.fullmatch(body):
+            out.append(("Hex", body))
+        core = body.rstrip("=")
+        if len(core) % 4 != 1 and _B64_BODY_RE.fullmatch(body):
+            out.append(("Base64", _pad64(core)))
+    return out
+
+
+def _divisors(n):
+    """n'nin 2 ≤ d ≤ n/2 aralığındaki bölenleri (artan sırada)."""
+    small, large = [], []
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            small.append(d)
+            if d != n // d:
+                large.append(n // d)
+        d += 1
+    return small + large[::-1]
+
+
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                   emit=None, should_stop=None, enabled=None):
     """Gerçek genişlik-önce brute-force.
 
     Her turda girdinin TÜM algoritmalardan (kodlama çözücüleri + her anahtarla
     anahtarlı şifreler) geçirilir; çıkan her sonuç bir sonraki turun girdisi olur.
+    İstisna: kaydırma (ROT13/Atbash/Caesar) çıktılarının üzerine yalnız kaydırma-olmayan
+    anahtarsız çözücüler uygulanır (ROT13 → Base64 gibi; kaydırma∘kaydırma ve
+    kaydırma → anahtarlı şifre denenmez).
     Ayrıca bir turda elde edilen her (kısa, okunur) çıktı, sonraki turlarda bir
     ANAHTAR adayı olarak havuza eklenir. `depth` safha, bütçeyle sınırlı.
+
+    Sonuç sözlüğü: `ranked` = İngilizce-benzeri adaylar; `other` = İngilizce eşiğini
+    geçemeyen ama okunur çıktılar (anahtar, hex, kısa belirteç, Türkçe…) — ikisi de
+    (skor, adımlar) biçiminde, skora göre azalan (`other` skoru dil skorunu içermez:
+    0.5 · (okunurluk − adım cezası) → az adımlı çıktılar başta); `other_truncated` = `other`
+    üst sınıra takıldı;
+    `stop_reason` = "done" | "user" | "nodes" | "time".
     """
     import time as _time
     from .classical import (VigenereOp, BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
@@ -751,28 +850,84 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     bif, pla, fsq = BifidOp(), PlayfairOp(), FourSquareOp()
     col, adf, sub, xor = ColumnarOp(), ADFGVXOp(), SubstitutionOp(), XOROp()
     scb, spi = StraddlingCheckerboardOp(), SpiralOp()
-    SHIFTS = {"ROT13", "Atbash", "Caesar"}
+    SPIRAL_SPINS = ("Saat yönü (⟳)", "Saat tersi (⟲)")
 
-    def _spiral_dec(t):
-        if len(t) < 4:
-            raise ValueError
-        r = spi.run(t, {"direction": "Decode", "cols": 0, "pad": ""})
-        if r == t:
-            raise ValueError
-        return r
+    t0 = _time.monotonic()
+    nodes = 0
+    stop_reason = "done"
 
-    # brute'a özel kodlama çözücüleri (seçime göre)
+    def interrupted():
+        """Kullanıcı durdurması / süre bütçesi. Uzun adımların İÇİNDE de yoklanır."""
+        nonlocal stop_reason
+        if stop_reason == "done":
+            if should_stop and should_stop():
+                stop_reason = "user"
+            elif time_budget and (_time.monotonic() - t0) > time_budget:
+                stop_reason = "time"
+        return stop_reason != "done"
+
+    def halted():
+        """Adımlar arası yoklama: durdurma, süre ya da düğüm sınırı."""
+        nonlocal stop_reason
+        if interrupted():
+            return True
+        if max_nodes and nodes >= max_nodes:
+            stop_reason = "nodes"
+            return True
+        return False
+
+    def spiral_results(text):
+        """Spiral çözme: iki yön × (≈karekök + tam dikdörtgen veren) sütun sayıları.
+
+        Üreteçtir: (ad, parametre, sonuç) üçlülerini tek tek verir; uzun metinde her
+        denemeden önce durdurma yoklanır.
+        """
+        n = len(text)
+        if n < 4:
+            return
+        root_cols = max(1, int(round(math.sqrt(n))))      # SpiralOp'un "0 = karekök" değeri
+        cols = [root_cols] + [c for c in _divisors(n) if c != root_cols]
+        poll = interrupted if n >= _SLOW_LEN else None
+        for spin in SPIRAL_SPINS:
+            for c in cols:
+                if poll is not None and poll():
+                    return
+                try:
+                    r = spi.run(text, {"direction": "Decode", "spin": spin, "cols": c, "pad": ""})
+                except Exception:
+                    continue
+                if r and r != text:
+                    yield "Spiral kodlama", f"yön={spin}, sütun={c}", r
+
+    def _caesar_dec(t):
+        # örnekleme yok: kaydırma tüm metin skorlanarak seçilir (durdurma kaydırmalar arasında)
+        return _dec_caesar(t, interrupted, full=True)
+
+    # brute'a özel kodlama çözücüleri (seçime göre); spiral ayrıca (çok çıktılı) denenir
     brute_keyless = []
     if on("encoding"):
-        brute_keyless += [d for d in DECODERS if d[0] not in SHIFTS]
+        brute_keyless += [d for d in DECODERS if d[0] not in _SHIFTS]
     if on("shifts"):
-        brute_keyless += [d for d in DECODERS if d[0] in SHIFTS]
-    if on("spiral"):
-        brute_keyless += [("Spiral", _spiral_dec)]
+        brute_keyless += [(n, _caesar_dec if f is _dec_caesar else f)
+                          for n, f in DECODERS if n in _SHIFTS]
     any_keyed = any(on(k) for k in ("classical", "straddling", "xor", "aes", "openssl"))
+    _digs = {}
 
-    def keyed_results(text, key):
-        """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler."""
+    def digests(key):
+        """Hash-türetilmiş anahtarlar (hex) — anahtar başına bir kez hesaplanır."""
+        d = _digs.get(key)
+        if d is None:
+            kb = key.encode("utf-8", "replace")
+            d = _digs[key] = {"md5": hashlib.md5(kb).hexdigest(),
+                              "sha256": hashlib.sha256(kb).hexdigest()}
+        return d
+
+    def keyed_results(text, key, forms=(), poll=None):
+        """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler.
+
+        forms: metnin bayt yorumları (_byte_forms). poll: uzun metinde şifreler ARASINDA
+        yoklanan durdurma işlevi; durdurma istenirse o ana kadarki sonuçlar döner.
+        """
         out = []
         ks = key if len(key) <= 16 else key[:16] + "…"
         if on("classical") and _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
@@ -781,11 +936,13 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 ("Beaufort", bea, {"direction": "Decode", "key": key}),
                 ("Autokey", aut, {"direction": "Decode", "key": key}),
                 ("Playfair", pla, {"direction": "Decode", "key": key, "filler": "X"}),
-                ("Sütun transpoz.", col, {"direction": "Decode", "key": key, "pad": ""}),
+                ("Sütun transpozisyonu", col, {"direction": "Decode", "key": key, "pad": ""}),
                 ("Four-square", fsq, {"direction": "Decode", "key1": key, "key2": key}),
                 ("ADFGVX", adf, {"direction": "Decode", "square": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "key": key}),
                 ("Bifid", bif, {"direction": "Decode", "key": key, "period": 0}),
             ):
+                if poll is not None and poll():
+                    return out
                 try:
                     out.append((nm, f"anahtar={ks}" if "key1" not in kw else f"anahtar×2={ks}", op.run(text, kw)))
                 except Exception:
@@ -797,7 +954,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     pass
             if len(set(only_alpha(key).upper())) == 26:
                 try:
-                    out.append(("Subst.", f"anahtar={ks}", sub.run(text, {"direction": "Decode", "key": key})))
+                    out.append(("Basit yerine koyma", f"anahtar={ks}", sub.run(text, {"direction": "Decode", "key": key})))
                 except Exception:
                     pass
         # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
@@ -807,23 +964,34 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 try:
                     r = scb.run(text, {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2})
                     if r:
-                        out.append(("Straddling", f"anahtar={ks}, boş={b1}{b2}", r))
+                        out.append(("Straddling checkerboard", f"anahtar={ks}, boş={b1}{b2}", r))
                 except Exception:
                     pass
-        # Hash-TÜRETİLMİŞ anahtarlar (her zaman hesaplanır; AES/OpenSSL de kullanır)
-        digs = {a: hashlib.new(a, key.encode("utf-8", "replace")).hexdigest()
-                for a in ("md5", "sha1", "sha256", "sha512")}
+        if poll is not None and poll():
+            return out
+        # Hash-TÜRETİLMİŞ anahtarlar (XOR/AES/OpenSSL kullanır)
+        digs = digests(key)
         if on("xor"):
-            try:
-                out.append(("XOR", f"anahtar={ks}", xor.run(text, {"key": key, "key_fmt": "UTF-8", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
-            except Exception:
-                pass
-            for a in ("md5", "sha256"):
+            xor_keys = ((ks, key, "UTF-8"),
+                        (f"md5({ks}) [hex]", digs["md5"], "Hex"),
+                        (f"sha256({ks}) [hex]", digs["sha256"], "Hex"))
+            for klabel, kval, kfmt in xor_keys:
                 try:
-                    out.append(("XOR", f"anahtar={a}({ks}) [hex]",
-                                xor.run(text, {"key": digs[a], "key_fmt": "Hex", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
+                    out.append(("XOR (anahtarlı)", f"anahtar={klabel}",
+                                xor.run(text, {"key": kval, "key_fmt": kfmt, "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
                 except Exception:
                     pass
+            # Girdinin BAYT yorumu (Hex/Base64): XOR şifreli veri ikilidir; kodlama çözücüsünün
+            # str'ye çevirdiği ara metin budanır ya da U+FFFD ile bozulur → doğrudan baytla dene.
+            for infmt, body in forms:
+                for klabel, kval, kfmt in xor_keys:
+                    if poll is not None and poll():
+                        return out
+                    try:
+                        out.append(("XOR (anahtarlı)", f"anahtar={klabel}, {infmt} girdi",
+                                    xor.run(body, {"key": kval, "key_fmt": kfmt, "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                    except Exception:
+                        pass
         if on("aes") and _HAVE:
             aes_keys = []
             if len(key.encode("utf-8")) in (16, 24, 32):
@@ -833,9 +1001,11 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             # İç içe AES-256-CBC zarfları ve ECB; şifreli metin Base64/Hex; IV=0 ve IV=ilk blok
             for klabel, kval, kfmt in aes_keys:
                 for mode in ("ECB", "CBC"):
+                    if poll is not None and poll():
+                        return out
                     for infmt in ("Base64", "Hex"):
                         try:
-                            out.append((f"AES-{mode}", f"anahtar={klabel}, {infmt}, IV=0",
+                            out.append(("AES", f"mod={mode}, anahtar={klabel}, {infmt}, IV=0",
                                         AESOp().run(text, {"direction": "Decrypt", "key": kval, "key_fmt": kfmt,
                                             "mode": mode, "iv": "0" * 32, "iv_fmt": "Hex", "padding": True,
                                             "in_fmt": infmt, "out_fmt": "UTF-8"})))
@@ -847,7 +1017,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                             try:
                                 raw = _bytes_from(text, infmt)
                                 if len(raw) > 16:
-                                    out.append(("AES-CBC", f"anahtar={klabel}, {infmt}, IV=ön16",
+                                    out.append(("AES", f"mod=CBC, anahtar={klabel}, {infmt}, IV=ön16",
                                                 _aes_cbc_iv_prefixed(kval, kfmt, raw)))
                             except Exception:
                                 pass
@@ -856,8 +1026,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         if on("openssl") and osl is not None:
             for pw_label, pw in ((f"sha256hex({ks})", digs["sha256"]), (ks, key)):
                 for infmt in ("Base64", "Hex"):
+                    if poll is not None and poll():
+                        return out
                     try:
-                        out.append(("OpenSSL-AES", f"parola={pw_label}, {infmt}",
+                        out.append(("OpenSSL AES (enc -pass)", f"parola={pw_label}, {infmt}",
                                     osl.run(text, {"direction": "Decrypt", "password": pw,
                                         "cipher": "aes-256-cbc", "md": "sha256",
                                         "in_fmt": infmt, "out_fmt": "UTF-8"})))
@@ -866,18 +1038,30 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         return out
 
     best = {}
+    other = {}      # İngilizce eşiğini geçemeyen ama OKUNUR çıktılar: metin -> (adımlar, skor)
+    other_truncated = False
     MAX_KEYS = 250
 
-    def record(steps, text):
-        # Genişletme her text-benzeri dalda sürer; ama SONUÇ olarak yalnız
-        # İngilizce-benzeri (gerçek düz metin) adaylar kaydedilir/gösterilir.
+    def record(steps, text, pr):
+        # Genişletme her text-benzeri dalda sürer. SONUÇ olarak İngilizce-benzeri (gerçek
+        # düz metin) adaylar `best`e; eşiği geçemeyen ama okunur çıktılar (kısa belirteç, hex
+        # anahtar, WIF, Türkçe…) atılmaz, filtreyle bulunabilsin diye `other`a girer.
+        # pr = _printable_ratio(text) (çağıran zaten hesapladı; ≥ 0.6).
+        nonlocal other_truncated
         if not text or text == s:
             return
-        pr = _printable_ratio(text)
         en = _english_score(text)
-        if pr < 0.6 or en < 0.45:
+        extra = len(steps) - 1
+        if en < _EN_MIN:
+            rd = pr if pr == 1.0 else _readable_ratio(text)
+            if rd >= 0.95 and text not in other and not text.isspace():
+                if len(other) < _MAX_OTHER:
+                    # dil skoru katılmaz: önce az adımlı, sonra daha okunur olan (bkz. sabit)
+                    other[text] = (steps, 0.5 * max(0.0, rd - _OTHER_STEP_PENALTY * extra))
+                else:
+                    other_truncated = True
             return
-        sc = pr * 0.5 + en * 0.5
+        sc = max(0.0, pr * 0.5 + en * 0.5 - _STEP_PENALTY * extra)
         prev = best.get(text)
         if prev is None or sc > prev[1]:
             best[text] = (steps, sc)
@@ -892,67 +1076,105 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
 
     key_set = set(k for k in base_keys if k.strip())
     key_pool = [k for k in base_keys if k.strip()]
-    t0 = _time.monotonic()
-    nodes = 0
-    truncated = False
     seen = {s}
-    frontier = [([], s)]
+    # Yalnız kaydırmayla üretilmiş metinler. Kayıtları kendi turunda KISITLI genişletilir
+    # (yalnız kaydırma-olmayan anahtarsız çözücüler); aynı metin sonradan kaydırma-olmayan bir
+    # yoldan da çıkarsa kümeden düşer ve sonraki tur için ayrıca TAM genişletme kaydı alır.
+    limited = set()
+    # boş girdide denenecek bir şey yok (çözücüler '' üretip "uygulandı" sayılmasın)
+    frontier = [([], s, False)] if s else []  # (adımlar, metin, son adım kaydırma mı)
     sweep = []
+    xor_on = on("xor")
+    spiral_on = on("spiral")
+    nxt, level_new, last = [], [], False
 
-    for level in range(max(1, int(depth))):
+    def visit(steps, name, params, out, is_shift=False):
+        """Yeni bir çıktıyı sonuçlara kaydeder; son tur değilse sonraki turun girdisi ve
+        anahtar adayı yapar."""
+        if not out:
+            return
+        if out in seen:
+            # Önce kaydırmayla üretilmiş metin şimdi başka bir yoldan da çıktı → tam genişlet.
+            # Kısıtlı kaydı yine de kendi turunda işlenir (atlanmaz): atlanırsa zincir bir tur
+            # gecikir, son turda ise frontier sırasına (anahtar sırasına) göre hiç bulunmazdı.
+            if out in limited and not is_shift:
+                limited.discard(out)
+                if not last:
+                    nxt.append((steps + [(name, params, out)], out, False))
+            return
+        pr = _printable_ratio(out)
+        if pr < 0.6:
+            return
+        seen.add(out)
+        nsteps = steps + [(name, params, out)]
+        record(nsteps, out, pr)
+        if last:
+            return      # son tur: bir daha genişletilmeyecek / anahtar olmayacak → biriktirme
+        if is_shift:
+            limited.add(out)
+        level_new.append(out)
+        nxt.append((nsteps, out, is_shift))
+
+    levels = max(1, int(depth))
+    for level in range(levels if frontier else 0):
         _e("")
         _e(f"━━━ {level + 1}. TUR ━━━  ({len(frontier)} girdi · {len(key_pool)} anahtar)")
         nxt = []
         level_new = []
-        for steps, text in frontier:
+        last = (level == levels - 1)
+        for steps, text, after_shift in frontier:
             root = (not steps)
-            # kodlama çözücüleri (+ spiral)
+            # kodlama çözücüleri (+ kaydırmalılar)
             for name, fn in brute_keyless:
-                if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
-                    truncated = True
+                is_shift = name in _SHIFTS
+                if after_shift and is_shift:
+                    continue    # kaydırma∘kaydırma denenmez
+                if halted():
                     break
                 nodes += 1
                 try:
-                    t2 = fn(text)
+                    t2 = fn(text) or None       # boş çıktı = uygulanamadı
                 except Exception:
                     t2 = None
+                params = _step_params(name, fn, text, t2)
                 if level == 0 and root:
-                    sweep.append((name, t2))
-                    _e(f"   · {name}: {_pv70(t2)}")
-                if not t2 or t2 in seen or _printable_ratio(t2) < 0.6:
-                    continue
-                seen.add(t2)
-                nsteps = steps + [(name, "—", t2)]
-                record(nsteps, t2)
-                level_new.append(t2)
-                if name not in SHIFTS:   # kaydırmalılar kaydedilir ama genişletilmez
-                    nxt.append((nsteps, t2))
-            if truncated:
+                    label = _labeled(name, params)
+                    sweep.append((label, t2))
+                    _e(f"   · {label}: {_pv70(t2)}")
+                visit(steps, name, params, t2, is_shift)
+            if stop_reason != "done":
                 break
-            # anahtarlı şifreler — havuzdaki her anahtarla (seçiliyse)
-            for key in (key_pool if any_keyed else ()):
-                if (should_stop and should_stop()) or (max_nodes and nodes >= max_nodes) or (time_budget and (_time.monotonic() - t0) > time_budget):
-                    truncated = True
-                    break
-                if key == text:   # dejenere: Vigenère(T, key=T)=AAAA vb. — atla
-                    continue
-                for nm, params, r in keyed_results(text, key):
+            # spiral — iki yön, birden çok sütun sayısı
+            if spiral_on and not halted():
+                for nm, params, r in spiral_results(text):
                     nodes += 1
                     if level == 0 and root:
                         sweep.append((f"{nm} [{params}]", r))
                         _e(f"   · {nm} [{params}]: {_pv70(r)}")
-                    if not r or r in seen or _printable_ratio(r) < 0.6:
-                        continue
-                    seen.add(r)
-                    nsteps = steps + [(nm, params, r)]
-                    record(nsteps, r)
-                    level_new.append(r)
-                    nxt.append((nsteps, r))
-                if truncated:
-                    break
-            if truncated:
+                    visit(steps, nm, params, r)
+            if stop_reason != "done":
                 break
-        # Bu turun çıktıları → sonraki turda anahtar adayı
+            if after_shift:
+                continue    # kaydırma çıktısına yalnız anahtarsız çözücüler uygulanır
+            # anahtarlı şifreler — havuzdaki her anahtarla (seçiliyse)
+            forms = _byte_forms(text) if (xor_on and key_pool) else ()
+            poll = interrupted if len(text) >= _SLOW_LEN else None
+            for key in (key_pool if any_keyed else ()):
+                if halted():
+                    break
+                if key == text:   # dejenere: Vigenère(T, key=T)=AAAA vb. — atla
+                    continue
+                for nm, params, r in keyed_results(text, key, forms, poll):
+                    if poll is not None and poll():
+                        break       # uzun metin: sonuçların skorlanması arasında da yokla
+                    nodes += 1
+                    if level == 0 and root:
+                        sweep.append((f"{nm} [{params}]", r))
+                        _e(f"   · {nm} [{params}]: {_pv70(r)}")
+                    visit(steps, nm, params, r)
+            if stop_reason != "done":
+                break
+        # Bu turun çıktıları → sonraki turda anahtar adayı (son turda biriktirilmez)
         added = 0
         for t in level_new:
             if len(key_pool) >= MAX_KEYS:
@@ -964,19 +1186,395 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         if added:
             _e(f"   (+{added} yeni anahtar adayı → havuz {len(key_pool)})")
         frontier = nxt
-        if not frontier or truncated:
+        if not frontier or stop_reason != "done":
             break
 
-    ranked = sorted([(sc, steps) for _t, (steps, sc) in best.items()],
-                    key=lambda x: x[0], reverse=True)
+    truncated = stop_reason != "done"
+
+    def ranking(found):
+        # skora göre azalan; eşit skorda kısa zincir önde
+        return sorted([(sc, steps) for steps, sc in found.values()],
+                      key=lambda x: (-x[0], len(x[1])))
+
+    ranked = ranking(best)
+    other_ranked = ranking(other)
+    stop_note = {"user": " · kullanıcı durdurdu", "nodes": " · düğüm sınırı",
+                 "time": " · süre bütçesi doldu"}.get(stop_reason, "")
     profile = [f"Uzunluk: {len(s)} karakter",
-               f"Taranan düğüm: {nodes}" + (" · bellek sınırı" if truncated else ""),
+               f"Taranan düğüm: {nodes}" + stop_note,
                f"Anahtar havuzu (son): {len(key_pool)}"]
-    if truncated:
-        _e(f"⚠ Bellek güvenlik sınırına ulaşıldı ({nodes} düğüm) — Durdur'a basıp sonuçlara bakın ya da derinliği düşürün.")
+    # Kullanıcı durdurduysa uyarı yazılmaz (durduran zaten biliyor; neden `stop_reason`da).
+    if stop_reason == "nodes":
+        _e(f"⚠ Düğüm sınırına ulaşıldı ({nodes} düğüm) — sonuçlar o ana kadar bulunanlardır; "
+           f"derinliği düşürmeyi ya da aileleri daraltmayı deneyin.")
+    elif stop_reason == "time":
+        _e(f"⚠ Süre bütçesi doldu ({nodes} düğüm) — sonuçlar o ana kadar bulunanlardır.")
     return {"profile": profile, "ranked": ranked, "brute": [], "sweep": sweep,
-            "input": s, "depth": depth, "keys": list(key_set),
-            "nodes": nodes, "truncated": truncated}
+            "input": s, "depth": levels, "keys": list(key_set),
+            "nodes": nodes, "truncated": truncated,
+            "other": other_ranked, "other_truncated": other_truncated,
+            "stop_reason": stop_reason}
+
+
+# --------------------------------------------------------------------------- #
+# Sık İngilizce kelimeler — _english_score'un kelime-kapsama ölçütü için. Modüle gömülüdür
+# (ağ/dosya yok). Uzunluğa, sonra alfabeye göre sıralı; genel sık kelimeler + kripto/bulmaca
+# terimleri. Çekimler (-s/-ed/-ing) _build_words içinde türetilir; buraya kök yazmak yeter.
+# --------------------------------------------------------------------------- #
+_WORDS_RAW = """
+am an as at be by do go he if in is it me my no of oh ok on or so to up us we act add age ago aim
+air all and ant any are arm art ask ate bad bag bar bat bed bee bet bid big bit box boy bus but buy
+can car cat cow cry cup cut dad day did die dig dog dot dry due ear eat egg end era eye fan far fat
+fed fee few fit fix fly fog for fox fun fur gap gas get god got gun guy gym had has hat hen her hid
+him his hit hop hot how hug ice ill ink its jar job joy key kid kit lab lap law lay led leg let lie
+lip log lot low mad man map mat may men met mix mom mud net new nor not now nut odd off oil old one
+our out owl own pan pay pen per pet pie pig pin pit pop pot put ran rat raw red rib rid rob rod row
+rub rug run sad sat saw say sea see set she shy sin sit six ski sky son spy sum sun tag tap tax tea
+ten the tie tin tip toe ton too top toy try tub two use van via war was wax way web wet who why win
+won yes yet you zoo able also area army asks atom auto away axis baby back bake ball band bank base
+bath bear beat been bend best bike bill bind bird bite bits blow blue boat body bold bomb bone book
+boot born boss both bowl bull burn bush busy buys byte cage cake call calm came camp card care case
+cash cave cell chat chef chin chip cite city clay club clue coal coat code coin cold come cook cool
+cope copy cord core corn cost crew crop crow cube cure cute dare dark dash data date dawn days dead
+deal debt deck deep deer deny desk dial dice died dies diet dirt dish dive dock does doll done door
+dose down drag draw drew drop drum duck dull dumb dump dust duty each earl earn east easy echo edge
+else even ever evil exit eyes face fact fade fail fair fake fall fame fare farm fast fate fear feel
+feet fell felt file fill film find fine fire fish fist five flag flat flee flew flip flow fold folk
+food fool foot fork form foul four free frog from fuel full fund gain game gang gate gave gear gene
+gets gift girl give glad glow glue goal goat goes gold golf gone good grab gray grew grid grin grip
+grow gulf hail hair half hall halt hand hang hard harm hash hate have hawk head heal heap hear heat
+heel held hell help herb here hero hide high hill hint hire hold hole holy home hook hope horn host
+hour howl huge hung hunt hurt icon idea idle inch into iron isle item jail jazz join joke jump jury
+just keen keep kept keys kick kill kind king kiss kite knee knew knit knot know lace lack lady laid
+lake lamp land lane last late lawn lazy lead leaf leak lean leap left lend lens lent less lets lick
+lies life lift like lime line link lion list live load loan lock long look loop lord lose loss lost
+loud love luck lung made mail main make male mall many mark mask mass mate maze meal mean meat meet
+melt menu mess mild milk mill mind mine miss mist mode mole monk mood moon more moss most moth move
+much mule must myth nail name near neck need nest news next nice nine none noon nose note noun null
+oath obey okay once only open oval oven over pace pack pads page paid pain pair pale palm park part
+pass past path pays peak peel peer pick pile pine pink pipe plan play plot plug plus poem poet poke
+pole pond pool poor pope pork port post pour pray prey prop pull pump pure push puts quit quiz race
+rack rage raid rail rain ramp rang rank rare rate read real reef rely rent rest rice rich ride ring
+riot ripe rise risk road roar robe rock role roll roof room root rope rose rows ruin rule rung runs
+rush sack safe sage said sail sake sale salt same sand sang sank save says scan seal seam seat seed
+seek seem seen sees self sell send sent sets shed ship shoe shop shot show shut sick side sign silk
+sing sink site sits size skin skip slam slap slim slip slot slow snap snow soap soar sock sofa soft
+soil sold sole some song soon sort soul soup sour span spin spit spot star stay stem step stir stop
+such suit sung sunk sure swam swap sway swim swum tail take tale tall tame tank tape task taxi team
+tear tell tend tent term test text than that thee them then they thin this thus tide tile till time
+tiny told toll tomb tone took tool tore torn toss tour town trap tray tree trim trip true tube tuck
+tune turn twin type ugly undo unit upon urge used user uses vain vary vast veil vein verb very vest
+vice view void vote wage wait wake walk wall wand want ward warm warn wash wave ways weak wear weed
+week well went wept were west what when whip whom wide wife wild will wind wine wing wink wipe wire
+wise wish with woke wolf womb wood word wore work worm worn wrap yard yarn yeah year yell yoga your
+zero zone zoom about above abuse admit adopt adult after again agent agree ahead alarm album alert
+alike alive alley allow alone along alter among angel anger angle angry ankle apart apple apply
+arena argue arise armor array arrow aside asked asset attic avoid awake award aware bacon badge
+badly baker basic basis beach beast began begin begun being below bench berry bible birth black
+blame blank blast blend bless blind block blood board books boost bound brain brand brave bread
+break breed brick brief bring broad broke brown brush build built bunch burst buyer bytes cabin
+cable calls candy cargo carry carve cases catch cause cease cedar chain chair chaos charm chart
+chase cheap cheat check cheek cheer chess chest chief child chill china chose chunk cigar civil
+claim class clean clear clerk click cliff climb cloak clock close cloth cloud clown clues coach
+coast cocoa codes coins color comes comic coral couch could count court cover crack craft crane
+crash crazy cream creek crime crisp cross crowd crown cruel crumb crush curse curve cycle daily
+dairy daisy dance death decay delay demon depth devil diary dirty ditch dizzy doing donor doubt
+dough dozen draft drain drama drank drawn dream dress drift drill drink drive drove drown drunk
+dwarf dying eager eagle early earth eaten eight elbow elder elect elite ember empty enemy enjoy
+enter entry envoy equal equip erase error essay event every exact exile exist extra facts fairy
+faith falls false fancy fatal fault favor feast feels fence ferry fetch fever fewer fiber field
+fifth fifty fight final finds first fixed flags flame flash fleet flesh float flock flood floor
+flora flour flown fluid flute focus foggy force forge forth forty forum found frame fraud fresh
+front frost frown fruit fully funds funny gauge ghost giant given gives glass gleam globe glory
+glove going grace grade grain grand grant grape grasp grass grave graze great greed green greet
+grief grill groan groom gross group grove growl grown grows guard guess guest guide guilt gypsy
+habit hands happy hasty haunt haven heard hears heart heavy hello helps hence heron hinge hints
+hobby holds holly honey honor horse hotel hours house human humor hurry hutch ideal image imply
+index inner input irony issue ivory jelly jewel joint jolly judge juice jumps keeps kills kneel
+knife knock known knows label labor lance large laser latch later laugh layer learn least leave
+ledge legal lemon level light limit linen lines lists lived lives local lodge lofty logic looks
+loose loses loved lover loves lower loyal lucky lunar lunch magic major maker makes manor maple
+march marsh match maybe mayor means meant medal media meets melon mercy merit metal might miner
+minor minus mirth miser mixed model moist money month moose moral mossy motor mount mourn mouse
+mouth moved moves movie muddy music naked names nasty needs nerve never newly niece night noble
+noise nonce north noted novel nurse nymph oasis occur ocean offer often olive onion opens opera
+orbit order organ other otter ought ounce outer owner oxide paddy paint panel panic paper parts
+party patch pause peace pearl pedal penny perch petal phase phone photo piano piece pilot pitch
+pizza place plaid plain plane plant plate plays pluck plumb plume point poise poker polar poppy
+porch pouch pound power prank prawn press price pride prime print prism prize prone proof prose
+proud prove prowl pupil puppy quail quake quart queen query quick quiet quilt quirk quite quote
+radio raise rally ranch range rapid ratio raven reach reads ready realm rebel refer reign relax
+relic reply rhyme rider ridge rifle right rinse risen risky rival river roast robot rogue rooms
+roost rough round route royal ruler rural rusty saint salad sandy satin sauce scale scare scarf
+scene scent scope score scout scrap screw seeds seems seize sends sense serum serve seven shack
+shade shaft shake shall shame shape share shark sharp shawl shear sheep sheet shelf shell shift
+shine shiny shirt shock shook shoot shore short shown shows shrub siege sight silky since siren
+sixty skill skirt skull slack slate slave sleek sleep sleet slept slice slide sling slope sloth
+smack small smart smash smell smile smoke snack snail snake snare sneak sneer snore solar solid
+solve sorry sound south space spade spare spark speak spear speed spell spend spent spice spike
+spill spine spite split spoke spoon sport spray squad squat squid stack staff stage stain stair
+stake stale stalk stall stamp stand stare stark start state stays steak steal steam steel steep
+steer stern stick stiff still sting stock stole stone stood stool stoop stops store stork storm
+story stout stove strap straw stray strip stuck study stuff stump style sugar suite sunny super
+swamp swarm swear sweep sweet swift swine swing sword syrup tabby table taken takes talks tally
+tango tardy taste teach tease teeth tells tenth thank theft their theme there these thick thief
+thigh thing think third thorn those three threw throw thumb tidal tiger tight times tired title
+toast today token tonic tooth topic torch total totem touch tough tower trace track trade trail
+train trait trash tread treat trend trial tribe trick tried tries troop truck truly trust truth
+tulip tunic turns tutor twice twine twirl twist udder ulcer uncle under union unity until upper
+upset urban usher using usual vague valid value valve vapor vault verse video vigor villa vinyl
+viper virus visit vista vital vivid vocal voice vowel wafer wagon waits walks waltz wants waste
+watch water wedge weeks weigh weird whale wharf wheat wheel where which while whisk white whole
+whose widow width windy witch witty woken woman women woody words works world worry worse worst
+worth would wound woven wrath wrist write wrong wrote yacht years yeast yield young yours youth
+zebra abroad absorb accept access accuse across action active actual adjust admire advice advise
+affair affect afford afraid agency agenda agreed allied almost always amount animal annual answer
+anyhow anyone anyway appeal appear around arrest arrive artist ascend asking asleep aspect assess
+assign assist assume assure attach attack attend author autumn avenue backed bakery ballot banana
+banner barely barrel basket battle beaten beauty became become before begins behalf behind belief
+belong beside betray better beyond bigger binary bishop bitter blocks border borrow bother bottle
+bottom bought bounce bounty branch breath breeze bridge bright brings broken bubble bucket budget
+builds bullet bundle burden bureau butter button buying cactus called camera cancer candle cannot
+canvas carbon career carpet carrot castle casual cattle caught cellar center centre chains chance
+change charge cheese cherry choice choose chorus chosen church cipher circle circus clever client
+clinic closed closer cloudy clumsy coarse coffee collar column combat comedy coming common comply
+cookie copper corner cosmic costly cotton county couple course cousin cradle crayon create credit
+creepy crisis cruise crypto cuddle custom dagger dainty damage dancer danger daring dealer debate
+decade decent decide decode deeply defeat defect defend define degree delete demand denial dental
+depart depend deputy derive desert design desire detail detect device devote dialog differ digest
+digits dimple dinner direct divide doctor dollar domain donkey double dragon drawer dreamy driven
+driver during earthy easily eating editor effect effort eighth either elapse eleven emerge empire
+employ enable encode ending energy engage engine enigma enough enrich ensure entail entire entity
+equity errand escape estate ethnic evolve exceed except excess expand expect expert export extend
+extent fabric facing factor failed fairly fallen family famous farmer fasten father fathom feeble
+fellow female fiddle fierce figure filing filter finger finish fiscal flavor flight flower fluffy
+flying follow forbid forced forest forget forgot formal format former fossil foster fought fourth
+freeze friend frozen frugal fumble future gadget gallop gamble garage garden garlic gather gender
+gentle giggle ginger giving glance glider global gloomy goblin golden gospel gossip govern grassy
+gravel greedy ground groups growth grumpy guilty guitar halves hammer handle happen harbor hardly
+hashed hashes hassle having hazard health heaven height helmet helped hermit hiccup hidden holder
+hollow honest horror houses humble hunger hunter hurdle hustle ignore impact import impose income
+indeed infant inform injure injury insect insert inside insist insult intend intent invent invest
+invite island itself jacket jaguar jargon jersey jigsaw jingle jockey jungle junior kennel kettle
+kidnap killed kindly kitten knight ladder lagoon lament latest latter launch lavish lawyer leader
+league leaves ledger legacy lender length lessen lesson letter lights likely linked liquid listen
+little lively living lizard locate locker lonely looked losing lovely lumber luxury magnet mainly
+making mammal manage manner manual marble margin marine marked market master matrix matter mature
+meadow medium mellow member memory mental mentor merely merger method metric middle miller mingle
+mining minute mirror mishap mobile modern modest modify moment monkey months morsel mostly mother
+motion motive moving muffin mumble murder muscle museum muster mutter mutual myself mystic napkin
+narrow nation native nature nearby nearly needed needle nephew nibble nickel nights nobody noodle
+normal notice notion nozzle nuance nugget number object oblige obtain occupy oddity offers office
+online opaque opened oppose option oracle orange origin orphan others outfit outlaw output oxford
+oyster packed paddle palace pantry parade parcel pardon parent parrot partly passed pastry patent
+paying pebble pencil people pepper period permit person phases phrase picked pickle picnic pigeon
+pillow pirate pistol places planet plants played player please plenty plunge pocket poetry points
+poison police policy polish polite ponder potato powder powers praise prayer preach prefer pretty
+primes prince prison profit prompt proper proven public puddle pulled puppet purple pursue puzzle
+quarry quiver rabbit racket raised raisin random ransom rarely rather rating rattle ravine reader
+really reason recall recent recipe reckon record reduce reform refuge refuse regard regime region
+regret reject rejoin relate relief relish remain remedy remote remove repair repeat replay report
+rescue resist resort result retail retain retire return reveal review revolt reward ribbon riddle
+riding ripple rising ritual robust rocket rotate rubber rudder ruling rumble runner rustic saddle
+safety sailor salary salmon sample saucer savage saving saying scarce scenic scheme school scream
+screen scribe scroll search season second secret sector secure seeing seemed seldom select seller
+senior series served server serves settle severe sexual shadow shield shiver should shovel showed
+shrimp sickle signal signed silent silver simmer simple simply single sister sketch sleepy slight
+slogan smooth sneeze soccer social socket solely solved sorrow sought source soviet spaces sparse
+speaks speech sphere spider spiral spirit splash spoken sponge spread spring sprout square squash
+stable stages stands stanza starts starve statue status stayed steady sticky stitch stolen stormy
+strain stream street stress strict strike string stripe stroll strong struck studio submit subtle
+suburb sudden suffer summer summit sunset supper supply surely survey switch swivel symbol system
+tables tablet tackle tailor taking talent talked tangle target taught temple tenant tender tennis
+thanks theory things thinks thirst thirty though thread threat thrill throne thrown thrust ticket
+tickle timber timely timing tingle tissue tokens tomato tongue toward tragic travel treaty trench
+tricky tripod trophy trying tumble tunnel turkey turned turtle tuxedo twelve twenty twitch umpire
+unable unfold unique united unless unlike unveil update uphold uproar upward urgent useful vacant
+valley vanish varied vector velvet vendor versus vessel victim violet violin virtue vision visual
+volume voyage waffle waited walked walker wallet wander wanted warmth weaken wealth weapon weekly
+weight wholly wicked wiggle willow window winner winter wisdom within wizard wobble wonder worker
+worthy wrench wright writer writes yellow zipper ability absence academy account achieve acquire
+address advance adverse advised adviser against airline airport alcohol already analyst ancient
+another answers anxiety anxious anybody appears applied arrange arrival article assault attempt
+attract auction average backing balance banking barrier battery bearing beating because becomes
+bedroom believe belongs beneath benefit besides between biggest billion binding bitcoin blanket
+blossom brother brought burning cabinet caliber calling capable capital captain caption capture
+careful carrier caution ceiling central centric century certain chamber changed changes channel
+chapter charity charter checked chicken choices chronic ciphers circuit classes classic climate
+closing closure clothes collect college columns combine comfort command comment compact company
+compare compete complex concept concern concert conduct confirm connect consent consist contact
+contain content contest context control convert correct council counsel counter country created
+creates creator crucial crystal culture current curtain cutting dealing decided decimal decline
+decoded decrypt default defence deficit deliver density deposit desktop despite destroy develop
+devoted diamond digital discuss disease display dispute distant diverse divided drawing driving
+dropped duality dynamic eastern economy edition elderly element encoded encrypt engaged enhance
+entropy essence evening evident exactly examine example excited exclude exhibit expects expense
+explain explore express extreme factory faculty failing failure falling farther fashion feather
+feature federal feeling fiction fifteen filling finally finance finding fishing fitness flowers
+follows foreign forever formula fortune forward founder freedom friends further gallery gateway
+general genesis genetic genuine getting gigabit greater growing hanging happens hashing heading
+healthy hearing heavily helpful helping herself highway himself history hitting holding holiday
+hottest housing however hundred husband illegal illness imagine imaging improve include initial
+inquiry insight install instant instead intense interim involve jointly journal journey justice
+justify keeping keyword killing kingdom kitchen knowing landing largely lasting leading learned
+leaving leisure letters letting liberal liberty library license limited listing logical looking
+loyalty machine manager manages married massive maximum meaning measure medical meeting members
+mention message million mineral minimal minimum minutes missing mission mistake mixture monitor
+monthly morning musical mystery natural needing neither nervous network neutral notable nothing
+nowhere nuclear numbers nursing obvious offense offered officer ongoing opening operate opinion
+optical organic outcome outdoor outlook outside overall pacific package painted parking partial
+partner passage passing passion passive patient pattern payable payment penalty pending pension
+percent perfect perform perhaps phoenix picking picture pioneer planned planted plastic playing
+pointed popular portion poverty precise predict premier premium prepare present prevent primary
+printer privacy private problem proceed process produce product profile program project promise
+promote protect protein protest provide publish pulling purpose pushing putting puzzles qualify
+quality quarter radical railway raising reached reaches readily reading reality realize receipt
+receive recover reflect regular related release remains removal removed replace request require
+reserve resolve respect respond restore retired revenue reverse riddles rollout rotated routine
+running saddest satisfy satoshi science secrets section segment selling sending serious service
+serving session setting seventh several shifted shortly showing silence silicon similar sitting
+sixteen skilled smoking society somehow someone speaker special species sponsor squares started
+station staying stopped storage strange stretch student studied subject succeed success suggest
+summary support suppose supreme surface surgery surplus survive suspect sustain symbols teacher
+telecom telling tension theatre therapy thereby thinner thought through tonight totally touched
+towards traffic trouble turning typical uniform unknown unusual upgrade upscale utility variety
+various vehicle venture version veteran victory viewing village violent virtual visible waiting
+walking wallets wanting warning warrant wearing weather webcast website wedding weekend welcome
+welfare western whereas whereby whether willing winning without witness working writing written
+absolute abstract academic accepted accident accuracy accurate achieved acquired activity actually
+addition adequate adjacent adjusted advanced advisory advocate affected aircraft alliance alphabet
+although analysis announce anything anywhere apparent appeared appendix approach approval argument
+artistic assembly assuming athletic attached attitude attorney audience autonomy aviation bachelor
+backward bacteria baseball bathroom becoming behavior believed believes birthday bitcoins blossoms
+boundary breaking breeding bringing building bulletin business calendar campaign capacity casualty
+catching category cautious cellular ceremony chairman champion changing checksum chemical children
+circular civilian clearing clinical clothing collapse colonial colorful commands commence commerce
+complain complete composed compound comprise computer conclude concrete conflict confused congrats
+congress consider constant consumer continue contract contrary contrast convince corridor coverage
+creating creation creative criminal critical crossing cultural currency customer database daughter
+daylight deadline deciding decision decoding decrease deferred definite delicate delivery describe
+designer detailed diabetes dialogue diameter directly director disabled disaster disclose discount
+discover disorder disposal distance distinct district dividend division doctrine document domestic
+dominant dominate doubtful dramatic dressing dropping duration dynamics earnings economic educated
+efficacy eighteen election electric eligible emerging emphasis employee encoding endeavor engaging
+engineer enormous entirely entrance envelope equality equation estimate evaluate eventual everyday
+everyone evidence exchange exciting exercise expected explicit exposure extended external facility
+familiar featured feedback festival finished firewall flagship flexible floating followed football
+foothill forecast foremost formerly fourteen fraction freshman friendly frontier function generate
+generous genomics goodwill governor graduate graphics grateful guardian guidance handling happened
+hardware heritage highland historic homeless homepage hospital humanity identify identity ideology
+illusion imperial incident included includes increase indicate indirect industry informal informed
+inherent initiate innocent inspired instance integral intended interact interest interior internal
+interval intimate intranet invasion involved isolated judgment judicial junction keyboard landlord
+language laughter learning leverage lifetime lighting likewise limiting literary location magazine
+magnetic maintain majority marginal marriage material maturity maximize meantime measured medicine
+medieval memorial merchant midnight military minimize minister ministry minority mnemonic mobility
+modeling moderate momentum monetary moreover mortgage mountain mounting movement multiple national
+negative nineteen northern notebook numerous observer occasion offering official offshore operator
+opponent opposite optimism optional ordinary organize original overcome overhead overseas overview
+painting parallel parental password patented patience peaceful periodic personal persuade petition
+physical pipeline planting platform pleasant pleasure politics portable portrait position positive
+possible powerful practice precious pregnant presence preserve pressing pressure previous princess
+printing priority probable probably problems producer profound progress property proposal prospect
+protocol provided provider provides province publicly purchase pursuant quantity question rational
+reaching reaction received receiver recovery regional register relation relative relevant reliable
+reliance religion remained remember renowned repeated reported reporter republic required research
+reserved resident resigned resource response restrict reversed revision rigorous romantic rotation
+sampling scenario schedule scrutiny seasonal secondly security sensible sentence separate sequence
+sergeant shifting shipping shopping shortage shoulder simplify situated slightly software solution
+somebody somewhat southern speaking specific spectrum spending sporting standard standing standout
+starting sterling stopping straight strategy strength striking struggle students stunning suburban
+suitable superior supposed surgical surprise survival sweeping swimming symbolic sympathy syndrome
+tactical tailored takeover tangible taxation teaching tendency terminal terrible thinking thirteen
+thorough thousand together tomorrow touching tracking training transfer traveled treasure treasury
+triangle tropical turnover ultimate umbrella universe unlawful unlikely valuable variable vertical
+victoria violence volatile warranty watching weakness weighted whatever whenever wherever wildlife
+wireless withdraw woodland workshop yourself accompany according acquiring addresses admission
+advantage adventure advertise affecting afternoon agreement algorithm allowance alongside ambitious
+amendment announced apartment apparatus appearing applicant arbitrary architect assistant associate
+assurance attending attention attribute authority automatic available awareness backwards beautiful
+beginning believing biography breakfast brilliant broadcast calculate candidate carefully causality
+celebrate certainly challenge champagne character childhood chocolate cigarette classroom clockwise
+collected collector combining commander committee commodity community companion competent complaint
+component computing concerned condition conductor confident confusion connected conscious consensus
+considers constable construct consumers contained container continent continued continues corporate
+correctly counselor countries criticism crossword currently dangerous deception decorated decrypted
+dedicated defendant defensive delicious delivered democracy dependent described desirable desperate
+detective determine developed different difficult dimension direction directory disappear discovery
+discussed dismissal displayed economics education effective efficient elaborate elections electoral
+elsewhere emergency emotional employees encounter encourage encrypted equipment essential establish
+estimated evolution excellent exception excessive exclusive execution executive exhibited existence
+expansion expecting expensive expertise explained explosion extending extension extensive extremely
+fantastic fascinate favourite financial following forgotten formation framework frequency furniture
+generally gentleman geography gradually guarantee happening hopefully household hurricane identical
+imaginary immediate immigrant implement important impressed impulsive incentive including incorrect
+increased indicated indicator infection influence initially initiated injection innovator insurance
+integrity intensity intention interface interfere interpret interrupt intervene interview introduce
+invention inventory invisible irregular isolation jewellery knowledge landscape legendary liability
+librarian lifestyle lightning listening literally lowercase machinery magnitude mainframe marketing
+mechanism messenger migration miserable moderator narrative naturally necessary negotiate neighbour
+newspaper nightmare nominated numerical objective obviously occupancy offensive operating operation
+operative orchestra organized otherwise ourselves ownership paragraph partially passenger passwords
+perfectly permanent personnel plaintext pollution portfolio potential practical precisely pregnancy
+president primarily principal principle procedure processor producing professor programme prominent
+promising promotion protected providing provision publisher qualified questions realistic reasoning
+reception recommend reduction reference reflected regarding registrar regularly regulator rejection
+relevance religious remainder remaining remembers reporting represent reputable requested requiring
+resulting retailers satisfied scheduled scientist secondary secretary selection sensitive sentiment
+separated seriously signature situation something sometimes somewhere sovereign specially specified
+spokesman sponsored statement statistic strategic structure submitted substance suffering suggested
+supported supporter surprised suspected sustained technical technique telephone temporary territory
+therefore thousands tolerance tradition transform translate transport treatment underline undermine
+undertake universal upgrading uppercase vegetable violation voluntary wonderful worldwide yesterday
+accordance additional appreciate assumption atmosphere attractive background basketball blockchain
+characters ciphertext collection commercial conclusion conference connection considered consistent
+continuing correspond decryption definitely definition democratic department depression difference
+discussion electronic encryption enthusiasm especially everything everywhere experience expression
+foundation generation government importance impossible impression incredible individual instrument
+investment leadership limitation literature management membership mysterious particular philosophy
+photograph politician population previously production proportion protection psychology punishment
+reasonable recognized reflection regulation remarkable remembered repeatedly resistance resolution
+restaurant revolution scientific statistics subsequent successful sufficient suggesting suggestion
+surprising technology television themselves throughout understand understood university appropriate
+association combination comfortable competition concentrate consequence considering cooperation
+corporation demonstrate description destruction development distinction educational effectively
+electricity engineering environment examination explanation fundamental immediately implication
+improvement independent information institution instruction interesting investigate involvement
+legislation maintenance mathematics measurement negotiation observation opportunity outstanding
+performance perspective possibility preparation recognition remembering requirement responsible
+significant substantial surrounding temperature traditional transaction uncertainty considerable
+constitution construction contribution conversation disappointed distribution increasingly
+independence intelligence manufacturer neighborhood nevertheless occasionally organization
+particularly presentation professional relationship satisfaction significance specifically
+approximately communication determination entertainment establishment extraordinary international
+understanding unfortunately recommendation representative responsibility transportation
+congratulations
+"""
+
+
+def _build_words(raw):
+    """Kelime kümesi (+ ≥4 harfli köklerin yaygın çekimleri) ve _word_cover'ın önek kümeleri."""
+    words = set(raw.split())
+    for w in list(words):
+        if len(w) < 4:
+            continue
+        if w.endswith("e"):
+            words.update((w + "s", w + "d", w[:-1] + "ing"))
+        elif w.endswith("y") and w[-2] not in "aeiou":
+            words.update((w[:-1] + "ies", w[:-1] + "ied", w + "ing"))
+        elif w.endswith(("s", "x", "ch", "sh")):
+            words.update((w + "es", w + "ed", w + "ing"))
+        else:
+            words.update((w + "s", w + "ed", w + "ing"))
+    return (frozenset(words),
+            frozenset(w[:3] for w in words if len(w) > 3),
+            frozenset(w[:5] for w in words if len(w) > 5),
+            frozenset(w[:7] for w in words if len(w) > 7),
+            max(map(len, words)))
+
+
+# "a" ve "i" listede yok: tek harfliler yalnız ayraçla ayrılmış belirteçken sayılır.
+_WORDS, _WPRE3, _WPRE5, _WPRE7, _WMAX = _build_words(_WORDS_RAW)
 
 
 OPERATIONS = [

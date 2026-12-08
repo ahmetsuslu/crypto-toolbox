@@ -7,12 +7,24 @@ from __future__ import annotations
 
 import sys
 import os
+import threading
+import time
+import traceback
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtGui import QIcon
+from core.appdirs import portable_home
+from core.version import APP_VERSION
 from gui.main_window import MainWindow
+
+_MAX_LOG_BYTES = 1_000_000   # günlük bunu aşınca error.log.old olarak saklanır, yenisi başlar
+_reporting = False           # hata kutusu açık (iç olay döngüsünde yeni kutu açılmasın)
+_REPEAT_QUIET_S = 5.0        # aynı hata bu süre içinde yinelenirse yalnız günlüğe yazılır
+_last_report = ("", 0.0)     # (son bildirilen hata dökümü, kutunun kapandığı an)
 
 
 def _icon_path():
@@ -20,9 +32,75 @@ def _icon_path():
     return os.path.join(base, "assets", "icon.ico")
 
 
+def _error_log_path() -> Path:
+    """Hata günlüğü: kullanıcı veri klasöründe (CRYPTO_TOOLBOX_HOME ayarlıysa orada)."""
+    return (portable_home() or Path.home() / ".crypto_toolbox") / "error.log"
+
+
+def _write_error_log(text: str):
+    """Hata dökümünü günlüğün sonuna ekler; yazılan dosyanın yolunu, yazılamazsa None döndürür."""
+    try:
+        path = _error_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > _MAX_LOG_BYTES:
+            os.replace(path, path.with_name(path.name + ".old"))
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')} · v{APP_VERSION} =====\n{text}\n")
+        return path
+    except Exception:
+        return None
+
+
+def _show_error(summary: str, path):
+    box = QMessageBox(QMessageBox.Warning, "Beklenmeyen hata", "", QMessageBox.Ok,
+                      QApplication.activeWindow())
+    box.setTextFormat(Qt.PlainText)     # hata metni HTML gibi yorumlanmasın
+    box.setText("Beklenmeyen bir hata oluştu; son işlem yarıda kalmış olabilir.\n\n" + summary
+                + (f"\n\nAyrıntılar günlük dosyasına yazıldı:\n{path}" if path
+                   else "\n\n(Günlük dosyasına yazılamadı.)"))
+    box.exec()
+
+
+def _excepthook(etype, value, tb):
+    """Yakalanmamış istisnalar (ör. slot içi hata): günlüğe yazılır ve kullanıcıya bildirilir.
+
+    Pencereli exe'de stderr olmadığından bu hatalar başka türlü hiç görünmez. Uygulama
+    çalışmaya devam eder; kancanın kendisi asla istisna atmaz.
+    """
+    global _reporting, _last_report
+    try:
+        if issubclass(etype, KeyboardInterrupt):
+            sys.__excepthook__(etype, value, tb)
+            return
+        text = "".join(traceback.format_exception(etype, value, tb))
+        path = _write_error_log(text)
+        if sys.stderr is not None:
+            try:
+                sys.__excepthook__(etype, value, tb)    # konsoldan çalıştırılıyorsa orada da görünsün
+            except Exception:
+                pass
+        # Kutu yalnız arayüz iş parçacığında ve bir kutu zaten açık değilken gösterilir
+        if (_reporting or QApplication.instance() is None
+                or threading.current_thread() is not threading.main_thread()):
+            return
+        # Sürekli yinelenen aynı hata (ör. zamanlayıcı slotu) kutu yağmuruna dönmesin
+        if text == _last_report[0] and time.monotonic() - _last_report[1] < _REPEAT_QUIET_S:
+            return
+        summary = "".join(traceback.format_exception_only(etype, value)).strip()
+        _reporting = True
+        try:
+            _show_error(summary, path)
+        finally:
+            _reporting = False
+            _last_report = (text, time.monotonic())
+    except Exception:
+        pass
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Crypto Toolbox")
+    sys.excepthook = _excepthook
     icon = QIcon(_icon_path())
     if not icon.isNull():
         app.setWindowIcon(icon)

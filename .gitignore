@@ -11,6 +11,8 @@ dist/
 build_release/
 dist_release/
 *.spec
+# Derleme tarifi (simge + paket ayarları) depoda izlenir
+!CryptoToolbox.spec
 
 # IDE / OS
 .vscode/

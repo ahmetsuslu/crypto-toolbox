@@ -69,23 +69,71 @@ class CollapseSpacesOp(Operation):
 class ChangeCaseOp(Operation):
     name = "Büyük / küçük harf"
     category = "Metin düzenleme"
+    description = ("Baş harf: her sözcüğün ilk harfi büyük. Cümle: her cümlenin ilk harfi "
+                   "büyük, kalanı küçük. 'Türkçe' açıkken I↔ı ve İ↔i eşlenir.")
+
+    _TR_SWAP = {"I": "ı", "İ": "i", "i": "İ", "ı": "I"}
+    _WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")       # kesme işareti sözcüğü bölmez
+    # Cümle başı: metnin/satırın başı ya da [.!?…] + boşluk; ardından yalnız boşluk gelip
+    # harfe varılır (1. grup). Harf isteğe bağlı: boşluk dizisi harfle bitmese de TEK eşleşmede
+    # tüketilir, yoksa uzun boş satır dizilerinde her konumdan yeniden taranır (kuadratik).
+    _SENTENCE = re.compile(r"(?:^|(?<=[.!?…])\s|\n)\s*([^\W\d_]?)")
 
     def params(self):
         return [Param("case", "Dönüşüm", "choice", default="Büyük (UPPER)",
                       choices=["Büyük (UPPER)", "Küçük (lower)", "Baş harf (Title)",
-                               "Cümle (Capitalize)", "Ters (sWAP)"])]
+                               "Cümle (Capitalize)", "Ters (sWAP)"]),
+                Param("turkish", "Türkçe (I↔ı, İ↔i)", "bool", default=False,
+                      help="Açıkken I→ı, İ→i, i→İ, ı→I. Kapalıyken evrensel kural (I↔i); "
+                           "'İ' her iki durumda da tek 'i' olur (uzunluk korunur).")]
+
+    @staticmethod
+    def _upper(s, tr):
+        if tr:
+            s = s.replace("i", "İ").replace("ı", "I")
+        return s.upper()
+
+    @staticmethod
+    def _lower(s, tr):
+        # 'İ'.lower() iki kod noktası ('i' + U+0307) üretir ve sonraki konumları kaydırır
+        s = s.replace("İ", "i")
+        if tr:
+            s = s.replace("I", "ı")
+        return s.lower()
+
+    def _last_up(self, s, tr):
+        """s'nin son karakterini (harf) büyütür; önündeki boşluk/noktalama aynen kalır."""
+        ch = s[-1]
+        if tr:
+            ch = ch.replace("i", "İ").replace("ı", "I")
+        return s[:-1] + ch.title()
 
     def run(self, data, p):
         c = p["case"]
+        tr = bool(p.get("turkish", False))
         if c.startswith("Büyük"):
-            return data.upper()
+            return self._upper(data, tr)
         if c.startswith("Küçük"):
-            return data.lower()
+            return self._lower(data, tr)
         if c.startswith("Baş"):
-            return data.title()
+            return self._WORD.sub(
+                lambda m: self._last_up(m.group(0)[:1], tr) + self._lower(m.group(0)[1:], tr),
+                data)
         if c.startswith("Cümle"):
-            return data.capitalize()
-        return data.swapcase()
+            # Cümle başındaki harf ÖZGÜN metinden büyütülür: önce küçültülürse 'İ' → 'i' → 'I'
+            # olur (nokta kaybolur). Kalanı küçültülmüş metinden gelir; uzunluklar eşittir.
+            low = self._lower(data, tr)
+            out, prev = [], 0
+            for m in self._SENTENCE.finditer(data):
+                if m.group(1):
+                    i = m.start(1)
+                    out += [low[prev:i], self._last_up(m.group(1), tr)]
+                    prev = i + 1
+            out.append(low[prev:])
+            return "".join(out)
+        if tr:
+            return "".join(self._TR_SWAP.get(ch) or ch.swapcase() for ch in data)
+        return "i".join(part.swapcase() for part in data.split("İ"))
 
 
 class FindReplaceOp(Operation):
@@ -246,11 +294,12 @@ class DeinterleaveOp(Operation):
     category = "Metin düzenleme"
     description = ("İç içe geçmiş dizileri ayırır. 'Tek akış': offset'ten başlayıp "
                    "N'er atlayarak karakter alır (ör. N=2, offset=0 → çift konumlar). "
-                   "'Tüm akışları ayır': N akışı ayrı satırlarda verir.")
+                   "'Tüm akışları ayır': N akışı ayrı satırlarda verir "
+                   "(ayraçta \\n, \\r, \\t kaçışları geçerli).")
 
     def params(self):
         return [Param("stride", "Adım (N)", "int", default=2, minimum=1, maximum=100),
-                Param("mode", "Mod", "choice", default="Tek akış",
+                Param("mode", "Mod", "choice", default="Tek akış (offset'ten N'er)",
                       choices=["Tek akış (offset'ten N'er)", "Tüm akışları ayır"]),
                 Param("offset", "Offset (tek akış)", "int", default=0, minimum=0, maximum=99),
                 Param("sep", "Akış ayracı (tüm akışlar)", "text", default="\\n"),
@@ -260,9 +309,9 @@ class DeinterleaveOp(Operation):
         s = re.sub(r"\s", "", data) if p["ignore_ws"] else data
         n = max(1, int(p["stride"]))
         if p["mode"].startswith("Tek"):
-            o = int(p["offset"]) % n
-            return s[o::n]
-        sep = (p["sep"] or "\\n").replace("\\n", "\n").replace("\\t", "\t")
+            return s[max(0, int(p["offset"]))::n]    # offset ≥ N: baştaki karakterler atlanır
+        sep = ((p["sep"] or "\\n").replace("\\n", "\n").replace("\\t", "\t")
+               .replace("\\r", "\r"))
         return sep.join(s[i::n] for i in range(n))
 
 

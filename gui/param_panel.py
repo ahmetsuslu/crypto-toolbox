@@ -25,12 +25,22 @@ class ParamPanel(QWidget):
         self._form.addRow(self._placeholder)
 
     def _clear(self):
-        while self._form.count():
-            item = self._form.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
+        # takeAt() yalnız öğeyi çıkarır, boş satırı bırakır (her build'de satırlar birikir);
+        # bu yüzden satırın kendisi kaldırılır.
+        while self._form.rowCount():
+            row = self._form.takeRow(0)
+            for item in (row.labelItem, row.fieldItem):
+                w = item.widget() if item is not None else None
+                if w is not None:
+                    w.deleteLater()
         self._widgets.clear()
+
+    def reset(self):
+        """Formu boşaltır ve 'araç seçilmedi' yer tutucusunu gösterir."""
+        self._clear()
+        self._placeholder = QLabel("Soldan bir araç seçin.")
+        self._placeholder.setStyleSheet("color: #888;")
+        self._form.addRow(self._placeholder)
 
     def build(self, op: Operation):
         self._clear()
@@ -45,6 +55,18 @@ class ParamPanel(QWidget):
             self._form.addRow(label, w)
             if prm.help:
                 w.setToolTip(prm.help)
+                lbl = self._form.labelForField(w)   # ⓘ işaretinin üzerinde de ipucu çıksın
+                if lbl is not None:
+                    lbl.setToolTip(prm.help)
+
+    @staticmethod
+    def num_range(prm: Param):
+        """Sayısal parametrenin form alanındaki (alt, üst) sınırı."""
+        if prm.ptype == "int":
+            return (int(prm.minimum) if prm.minimum is not None else -1_000_000,
+                    int(prm.maximum) if prm.maximum is not None else 1_000_000)
+        return (prm.minimum if prm.minimum is not None else -1e9,
+                prm.maximum if prm.maximum is not None else 1e9)
 
     def _make_widget(self, prm: Param) -> QWidget:
         pt = prm.ptype
@@ -55,15 +77,13 @@ class ParamPanel(QWidget):
             return w
         if pt == "int":
             w = QSpinBox()
-            w.setRange(int(prm.minimum) if prm.minimum is not None else -1_000_000,
-                       int(prm.maximum) if prm.maximum is not None else 1_000_000)
+            w.setRange(*self.num_range(prm))
             w.setValue(int(prm.default or 0))
             w.valueChanged.connect(self.changed)
             return w
         if pt == "float":
             w = QDoubleSpinBox()
-            w.setRange(prm.minimum if prm.minimum is not None else -1e9,
-                       prm.maximum if prm.maximum is not None else 1e9)
+            w.setRange(*self.num_range(prm))
             w.setDecimals(4)
             w.setValue(float(prm.default or 0))
             w.valueChanged.connect(self.changed)
@@ -102,8 +122,22 @@ class ParamPanel(QWidget):
                 return self._widgets[name]
         return None
 
+    @classmethod
+    def key_field(cls, op: Operation):
+        """Genel anahtarın yazılacağı parametrenin adı (yoksa None) — form kurmadan.
+        set_key ile aynı kural: _KEYISH sırasındaki ilk alan, tek satırlık metinse."""
+        params = {prm.name: prm for prm in op.params()}
+        for name in cls._KEYISH:
+            prm = params.get(name)
+            if prm is not None:
+                tek_satir = prm.ptype not in ("bool", "int", "float", "choice", "multiline")
+                return name if tek_satir else None
+        return None
+
     def has_key(self) -> bool:
-        return self._key_widget() is not None
+        # set_key yalnız tek satırlık alana yazabilir; yazamayacağı alan "anahtar" sayılmaz
+        item = self._key_widget()
+        return item is not None and isinstance(item[1], QLineEdit)
 
     def set_key(self, text: str):
         """Genel anahtarı, varsa anahtar/parola alanına yazar (sinyalsiz).
@@ -118,23 +152,42 @@ class ParamPanel(QWidget):
             w.blockSignals(False)
 
     def set_values(self, values: dict):
-        """Kayıtlı değerleri widget'lara yükler (sinyal yaymadan)."""
+        """Kayıtlı değerleri widget'lara yükler (sinyal yaymadan). Türü uymayan değer o alanı
+        olduğu gibi bırakır; diğer alanların yüklenmesini ve sinyalleri engellemez."""
         for name, (prm, w) in self._widgets.items():
             if name not in values:
                 continue
-            v = values[name]
             w.blockSignals(True)
-            if isinstance(w, QCheckBox):
-                w.setChecked(bool(v))
-            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
-                w.setValue(v if v is not None else 0)
-            elif isinstance(w, QComboBox):
-                w.setCurrentText(str(v))
-            elif isinstance(w, QPlainTextEdit):
-                w.setPlainText(str(v))
-            else:
-                w.setText(str(v))
-            w.blockSignals(False)
+            try:
+                self._load_value(w, values[name])
+            except Exception:
+                pass                    # bozuk/eski kayıt: alan mevcut değerinde kalır
+            finally:
+                w.blockSignals(False)
+
+    @staticmethod
+    def _load_value(w: QWidget, v):
+        if isinstance(w, QCheckBox):
+            w.setChecked(bool(v))
+        elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+            if v is None or isinstance(v, bool):
+                return
+            num = int(v) if isinstance(w, QSpinBox) else float(v)
+            if num != num:              # NaN
+                return
+            w.setValue(max(w.minimum(), min(w.maximum(), num)))
+        elif isinstance(w, QComboBox):
+            if not isinstance(v, str) or not v:
+                return
+            if w.findText(v) < 0:
+                # Listede olmayan (eski sürümden kalan) seçenek: sessizce varsayılanı
+                # göstermek yerine çalışan değeri göster — gösterilen = çalıştırılan.
+                w.addItem(v)
+            w.setCurrentText(v)
+        elif isinstance(w, QPlainTextEdit):
+            w.setPlainText("" if v is None else str(v))
+        else:
+            w.setText("" if v is None else str(v))
 
     def values(self) -> dict:
         out = {}

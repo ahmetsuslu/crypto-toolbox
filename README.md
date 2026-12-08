@@ -9,14 +9,60 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- 80+ araç, 8 kategori; soldan seç-çalıştır.
-- **Otomatik analiz (Magic):** girdiyi inceler ve tüm çözücüleri (2 adımlı
-  zincirler dahil) deneyip en anlamlı sonuçları sıralar; anahtar verilirse
-  anahtarlı şifreleri de brute-force eder.
-- **Genel anahtar:** anahtar isteyen tüm araçlara tek anahtarı otomatik besler.
-- **Pano:** seçili metni sürükle-bırak ile biriktir, yanına not al; diske kaydolur.
-- Girdi kısayolları (BÜYÜK/küçük harf, boşluk sil), parametre sıfırlama,
-  pencere/oturum durumunun kalıcılığı ve GitHub'dan **güncelleme denetimi**.
+- **94 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+  Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
+- **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
+  `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
+  arar (`ozet`, `klasik` → o kategorinin tüm araçları).
+- **★ GSMG favorileri:** ağacın en üstünde ayrı bir grup. Araca sağ tıklayıp
+  "★ GSMG favorilerine ekle / ☆ … çıkar"; seçim kalıcıdır.
+- **🧪 Reçete / işlem ağacı:** araçları zincirleyip dallandırın. "+ Kök" yeni kök adım,
+  "⤷ Alt dal" seçili düğüme çocuk ekler (bir düğüme 2+ çocuk = dal); ağaçtaki her aracın
+  yanındaki **+** düğmesi ve sağ tık menüsü de ekler. Çocuk düğümün girdisi ebeveyninin
+  çıktısıdır. Düğüme tıklayınca girdisi/parametreleri/çıktısı ortada yüklenir ve
+  parametresi oradan düzenlenir; ↑ / ↓ taşır, ✕ Sil dalıyla birlikte siler. Hata veren
+  düğümün alt dalı çalışmaz ve çıktı kutusunda hata metni görünür. Reçete kalıcıdır.
+- **Girdi/çıktı istatistik satırı:** her kutunun altında karakter / harf / rakam /
+  boşluk / satır / benzersiz karakter sayısı ve en sık karakter.
+- **★ Otomatik analiz (Magic):** girdiyi anahtarsız kodlama çözücülerinden (Base64/32/16/58/
+  45/85, ikili, sekizli, ondalık, Mors, A1Z26, a/b-ikili, harf→rakam→bayt…) zincirleme
+  geçirir; her dal (ara sonuç iyi görünmese bile) bir sonraki katmanda genişletilir.
+  Zincir derinliği 1–20 (varsayılan 3); arama zaman bütçelidir. Kaydırmalı şifreler
+  (ROT13/Atbash/Caesar) ilk katmanda ve zincirin son adımı olarak denenir. Sonuçlar
+  okunabilirliğe göre sıralanır; bir adaya tıklayınca **Çözüm akışı** penceresi adım adım
+  açılır. **Anahtarlı şifreler Magic'te denenmez** — onlar Tam Brute-Force'tadır.
+- **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
+  kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
+  genişlik-önce, 4 safha boyunca geçirir. Anahtar adayları: Pano'daki tüm maddeler + (kutu
+  işaretliyse) genel anahtar; her safhanın kısa okunur çıktıları da sonraki safhada anahtar
+  adayı olur, anahtardan md5/sha256 türetilmiş anahtarlar ve `parola = sha256hex(anahtar)`
+  da denenir. Pencere açılınca arama **kendiliğinden başlamaz**: aileleri seçip
+  **▶ Başlat**'a basın. Canlı döküm akar, **⏹ Durdur** o ana kadar bulunanları gösterir.
+  Sonuçlar iki bölümdedir: **OLASI ÇÖZÜMLER** (İngilizce-benzeri) ve **DİĞER OKUNUR
+  ÇIKTILAR** (İngilizce olmayan ama okunur: anahtar, hex, kısa belirteç, Türkçe…).
+  **Filtre** kutusu iki bölümde de arar. Aday metni hiçbir yerde "…" ile kısaltılmaz;
+  uzun listeler sayfalanır ("sonrakiler ▸ / ◂ öncekiler"). "Sonuçları kopyala" filtreye
+  uyan TÜM adayları düz metin olarak kopyalar.
+- **🌀 Spiral görünüm:** "Spiral kodlama" seçiliyken çıkar; ızgarayı, spiral okuma yolunu
+  (renk sırası, ⟳ / ⟲) ve iki okunuşu gösterir.
+- **İkili dizi → metin (çok yönlü):** "Otomatik tespit" modu sembol eşlemesi, bit sayısı,
+  bit sırası ve matris okuma (satır / sütun / spiral ⟳ ⟲) seçeneklerinin hepsini deneyip
+  en okunur adayları sıralar; "Manuel" mod tek ayarı uygular.
+- **Genel anahtar:** kutu işaretli ve metin boş değilse anahtar/parola alanı olan her
+  araca ve reçete düğümüne (yeni eklenenler dahil) yazılır: klasik anahtarlı şifreler
+  (Vigenère, Beaufort, Autokey, Gronsfeld, Bifid, Trifid, Playfair, Polybius, ADFGVX,
+  Sütun transpozisyonu, Basit yerine koyma, Straddling checkerboard), XOR ve AND/OR,
+  HMAC, AES/DES/3DES/Blowfish/CAST5/RC4/ChaCha20/Salsa20 anahtarı ve OpenSSL AES
+  parolası. **Gitmediği alanlar:** Four-square (Anahtar 1 / Anahtar 2), Hill (anahtar
+  matris) ve RSA (PEM anahtar) — bunlar elle girilir.
+- **📌 Pano:** girdiden/çıktıdan seçili metni "📌 Panoya" ya da sürükle-bırak ile
+  biriktirin, yanına not alın; "↦ Girdiye" ve "↦ Gen.anahtar" ile geri kullanın. Diske
+  kaydolur.
+- Girdi kısayolları (BÜYÜK/küçük harf, boşluk sil; Ctrl+Z ile geri alınır), parametre
+  sıfırlama, pencere/oturum durumunun kalıcılığı (bkz. *Gizlilik / kalıcı veri*) ve
+  GitHub'dan **güncelleme denetimi**.
+- Yakalanmamış bir hata olursa "Beklenmeyen hata" uyarısı çıkar ve ayrıntı `error.log`
+  dosyasına yazılır.
 
 ## Kurulum (kaynaktan)
 
@@ -34,12 +80,28 @@ python app.py
 
 ### Kendiniz derlemek
 
+Derleme tarifi depodaki `CryptoToolbox.spec` dosyasıdır (tek dosya, pencereli exe;
+`assets/icon.ico` simgesi dahil):
+
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --onefile --windowed --name CryptoToolbox --collect-submodules core --collect-submodules gui --paths . app.py
+python -m PyInstaller --noconfirm CryptoToolbox.spec
 ```
 
-Sonuç `dist/CryptoToolbox.exe`.
+Sonuç `dist/CryptoToolbox.exe`. (Komut satırı bayraklarıyla `app.py`'yi doğrudan
+derlemeyin: spec dosyası yeniden üretilir ve simge pakete girmez.)
+
+## Testler
+
+Testler standart `unittest` ile yazılmıştır (ek paket gerekmez). Proje kökünden:
+
+```powershell
+python -m unittest discover -s tests -t .
+```
+
+Testler yalıtılmış çalışır: geçici bir veri klasörü (`CRYPTO_TOOLBOX_HOME`), ekransız Qt
+ve kapalı güncelleme denetimi kullanır; gerçek ayarlarınıza ve panonuza dokunmaz. Gerçek
+`openssl` ile karşılaştırma yapan testler, `openssl` PATH'te yoksa atlanır.
 
 ## Kullanım
 
@@ -47,28 +109,115 @@ Sonuç `dist/CryptoToolbox.exe`.
 2. Üstteki **Girdi** kutusuna metni yazın.
 3. Ortadaki **Parametreler** paneli o araca özel alanları gösterir.
 4. **▶ Çalıştır** (veya Ctrl+Enter) ile sonucu **Çıktı** kutusunda görün.
-5. **⇅ Çıktıyı girdiye taşı** ile araçları elle zincirleyebilirsiniz.
-6. **Canlı** kutusu işaretliyse her değişimde otomatik çalışır.
+5. **⇅ Çıktıyı girdiye taşı** ile araçları elle zincirleyebilir ya da kalıcı bir zincir
+   için **Reçete / işlem ağacı**'nı kullanabilirsiniz.
+6. Araç seçimi ve parametre değişimi her zaman yeniden çalıştırır; **Canlı** kutusu
+   işaretliyse girdi metni değiştikçe de çalışır.
 
 ## Kapsanan araçlar
 
-- **Metin düzenleme:** boşluk sil, kırp, büyük/küçük harf, bul-değiştir (regex),
-  karakter filtreleme, satır işlemleri, gruplara böl, Unicode normalleştir.
+- **Metin düzenleme:** boşluk sil, fazla boşlukları birleştir, kırp, büyük/küçük harf
+  (Türkçe I↔ı / İ↔i seçeneğiyle), bul-değiştir (regex), karakter silme/tutma, satır
+  işlemleri, satırları filtrele (içeren / içermeyen / regex), gruplara böl,
+  süzme / ayrıştırma (her N'inci karakter, iç içe akışları ayırma), Unicode normalleştir.
 - **Dönüşüm:** Harf↔rakam eşlemesi, Büyük tamsayı↔bayt, Harf→rakam→büyük
-  tamsayı→bayt, iki sembollü ikili (a/b → metin).
+  tamsayı→bayt (tek adım), iki sembollü ikili (a/b → metin), İkili dizi → metin
+  (çok yönlü; otomatik tespit), Spiral kodlama (⟳ / ⟲), Taban / hex çevirici
+  (metin↔hex/ikili/sekizli/ondalık ve sayı↔sayı; `0x`/`0b`/`0o` önekleri).
 - **Analiz:** Otomatik analiz (Magic), frekans, Index of Coincidence,
   Shannon entropisi, Caesar brute-force, İngilizce χ² skoru.
-- **Kodlama:** Base64/32/16/58/45/85, İkili, Sekizli, Ondalık, URL, HTML,
-  Quoted-Printable, ROT13/47, Mors, Bacon, A1Z26.
+- **Kodlama:** Base64/32/16/58/45, ASCII85/Base85/Z85, İkili, Sekizli, Ondalık, URL,
+  HTML, Quoted-Printable, ROT13/47, Mors, Bacon, A1Z26.
 - **Klasik:** Caesar, Atbash, Affine, Vigenère, Beaufort, Autokey, Gronsfeld,
   basit yerine koyma, Rail Fence, sütun transpozisyonu, Scytale, Polybius,
-  Bifid, Trifid, ADFGVX, Playfair, Four-square, Hill.
-- **Bit işlemleri:** XOR (anahtarlı + brute-force), NOT, AND/OR, döndürme,
+  Bifid, Trifid, ADFGVX, Playfair, Four-square, Hill, Straddling checkerboard.
+- **Bit işlemleri:** XOR (anahtarlı + tek bayt brute-force), NOT, AND/OR, döndürme,
   mod-256 toplama/çıkarma, ters çevirme.
-- **Modern:** AES (ECB/CBC/CFB/OFB/CTR/GCM), DES, 3DES, Blowfish, CAST5,
-  RC4, ChaCha20, Salsa20, RSA (PKCS1-OAEP).
-- **Özet/Hash:** MD5, SHA-1/224/256/384/512, SHA3, BLAKE2, RIPEMD-160,
-  CRC32, Adler-32, SHAKE, HMAC.
+- **Modern:** AES (ECB/CBC/CFB/CFB8/OFB/CTR/GCM), DES, 3DES, Blowfish, CAST5
+  (ECB/CBC/CFB/CFB8/OFB/CTR), RC4, ChaCha20, Salsa20, RSA (PKCS1-OAEP),
+  **OpenSSL AES (enc -pass)**.
+  - **CFB** tam blok geri beslemedir (OpenSSL `-cfb` ile uyumlu); 8 bitlik CFB
+    **CFB8** seçeneğindedir. **CTR**'de IV'nin tamamı başlangıç sayacıdır (OpenSSL `-iv`
+    ile aynı; IV blok boyunda olmalı).
+  - **Giriş/Çıkış formatı** varsayılanı **Oto (yöne göre)**: Encrypt'te UTF-8 → Base64;
+    Decrypt'te girdi tümüyle geçerli Hex ise Hex, değilse Base64 okunur, çıktı UTF-8
+    (geçerli UTF-8 değilse Hex). Bilinen sınır: yalnız 0-9/a-f hanelerinden oluşan (ya
+    da `0x` ile başlayıp hex haneleriyle süren) kısa bir Base64 şifreli metin Oto'da Hex
+    sayılır; böyle bir girdide formatı elle Base64 seçin.
+  - **Dolgu geçersizse hata ver** (blok şifreler ve OpenSSL AES): yanlış
+    anahtar/parola/IV ile çözmede çöp çıktı yerine "Dolgu geçersiz…" hatası verir;
+    ham çıktıyı görmek için kapatın.
+  - **OpenSSL AES (enc -pass):** `openssl enc -aes-256-cbc -md sha256 -pass pass:…`
+    ile uyumlu (`Salted__` + EVP_BytesToKey). Yalnız EVP_BytesToKey desteklenir;
+    `-pbkdf2` / `-iter` ile üretilmiş veri çözülemez.
+- **Özet/Hash:** MD5, SHA-1/224/256/384/512, SHA3-256/512, BLAKE2b/2s, RIPEMD-160,
+  SM3, CRC32, Adler-32, HMAC; "Hash (tüm algoritmalar)" ile SHAKE ve diğerleri.
+
+## Gizlilik / kalıcı veri
+
+Uygulama oturumu geri yükleyebilmek için aşağıdakileri **şifrelemeden, düz metin olarak**
+saklar. Anahtar/parola alanları maskelenmez ve kalıcılıktan hariç tutulmaz; gerçek bir
+özel anahtar ya da parola ile çalıştıysanız bunu göz önünde bulundurun.
+
+| Ne | Nerede |
+|---|---|
+| Pencere/bölme durumu, Canlı ve genel anahtar kutusu, **genel anahtar metni**, son araç ve **son aracın parametreleri** (anahtar/parola dahil), seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
+| Pano maddeleri ve notları | `%USERPROFILE%\.crypto_toolbox\pinboard.json` (bozuk dosya bulunursa aynı klasörde `pinboard.json.bak` / zaman damgalı `.bak` yedeği bırakılır) |
+| Beklenmeyen hata dökümleri (girdi/anahtar parçaları içerebilir) | `%USERPROFILE%\.crypto_toolbox\error.log` (1 MB'ı aşınca `error.log.old`) |
+
+Girdi, çıktı ve reçete kaynağı metni 500 000 karakteri aşarsa kaydedilmez.
+
+**Taşınabilir kip:** `CRYPTO_TOOLBOX_HOME` ortam değişkeni bir klasörü gösteriyorsa
+tüm kalıcı veri o klasöre yazılır (`settings.ini`, `pinboard.json`, `error.log`);
+kayıt defteri kullanılmaz.
+
+**Güncelleme denetimini kapatmak:** `CRYPTO_TOOLBOX_NO_UPDATE=1` ortam değişkeni
+açılıştaki ve menüdeki GitHub denetimini (tek ağ çağrısı) devre dışı bırakır.
+
+**Temizlemek** (önce uygulamayı kapatın; kapanışta durum yeniden yazılır):
+
+```powershell
+Remove-Item -Recurse -Force "HKCU:\Software\CryptoToolbox"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.crypto_toolbox"
+```
+
+Taşınabilir kipte yalnız `CRYPTO_TOOLBOX_HOME` klasöründeki dosyaları silmeniz yeterlidir.
+
+## Önceki sürümlerden farklar (kayıtlı reçeteleri etkileyebilir)
+
+- **AES/DES/3DES/Blowfish/CAST5 — CFB:** artık tam blok CFB. Eski "CFB" çıktısı için modu
+  **CFB8** yapın.
+- **CTR:** IV'nin tamamı sayaçtır; eski sürümle (IV'nin ikinci yarısı sıfır değilken)
+  üretilmiş CTR verisi farklı çözülür. IV blok boyunda değilse hata verilir.
+- **Dolgu geçersizse hata ver:** yeni eklenen düğümde ve yeni seçilen araçta açık; bu
+  seçenek yokken kaydedilmiş reçete düğümleri ve son araç parametreleri açılışta
+  **kapalı** yüklenir, yani eski çıktılarını verir.
+- **Modern şifrelerde format varsayılanı** "Oto (yöne göre)" oldu; formatı açıkça seçilmiş
+  kayıtlı düğümler etkilenmez.
+- **ASCII85 / Base85 — Z85:** artık gerçek Z85 (eskiden ASCII85 üretiyordu).
+- **Sütun transpozisyonu / ADFGVX:** anahtar büyük/küçük harf duyarsız, boşluk ve
+  noktalama sütun sayılmaz; uzunluğu anahtarın katı olmayan metin standart düzensiz sütun
+  kuralıyla çözülür; ADFGVX Encode dolgusuz; boş dolgu karakteri = dolgusuz.
+- **Polybius / Bifid / Playfair / Four-square:** anahtardaki J artık I sayılır (J içeren
+  anahtarlarda kare değişir; DBBI gibi J içermeyen anahtarlar etkilenmez).
+- **Klasik şifreler:** ASCII dışı harfler (ş, İ, ç…) değişmeden geçer; harf/rakam içermeyen
+  anahtar artık girdiyi aynen döndürmek yerine hata verir.
+- **XOR / AND-OR:** varsayılan anahtar boş (anahtar girilene ya da genel anahtar gelene
+  kadar hata). Kayıtlı anahtarlar etkilenmez.
+- **Base64 formatı:** URL-güvenli alfabe (`-` `_`) her zaman kabul edilir, alfabe dışı
+  karakter sessizce atılmak yerine hata verir.
+- **Taban / hex çevirici:** sekizli → Metin gerçekten sekizli okur; açık tabanda yalnız o
+  tabanın öneki kabul edilir; → Metin'de ondalık/sekizli belirteç 0–255 dışında hata verir;
+  önekli hex/ikili belirteç hanelerine göre birden çok bayta açılır.
+- **Büyük tamsayı ↔ bayt (Decode):** taban dışı karakterler (eksi, nokta, harf…) sessizce
+  atılmak yerine hata verir.
+- **İkili dizi → metin:** hatalar sonuç metni değil hatadır; reçetede alt düğümler
+  çalışmaz.
+- **Mors / A1Z26 / Süzme / Büyük-küçük harf:** Mors Encode kelimeler arasına ` / `
+  koyar; A1Z26 Encode yalnız A–Z kodlar; Süzme'de offset ≥ N artık mod alınmaz; "Cümle"
+  her cümlenin ilk harfini büyütür.
+- Kayıtlı parametreler açılışta parametre türüne zorlanır ve alan aralığına kırpılır;
+  artık var olmayan araçların düğümleri atlanır.
 
 ## Yeni araç ekleme
 

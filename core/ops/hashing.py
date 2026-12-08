@@ -15,6 +15,36 @@ _ALGOS = sorted(hashlib.algorithms_available)
 _HASH_CHOICES = [a for a in _ALGOS if not a.startswith("shake")] + ["shake_128", "shake_256", "crc32", "adler32"]
 
 
+def _new_hash(algo: str):
+    """hashlib nesnesi; algoritma bu platformda yoksa anlaşılır hata verir."""
+    try:
+        return hashlib.new(algo)
+    except ValueError:
+        # Algoritma listesi platforma bağlıdır; başka makinede kaydedilmiş bir seçim burada olmayabilir
+        raise ValueError(f"Bu sistemde desteklenmeyen özet algoritması: {algo}") from None
+
+
+def _digest(b: bytes, algo: str, length: int = 32) -> str:
+    """Tek özet (hex). `length` yalnız SHAKE için çıkış bayt sayısıdır."""
+    if algo == "crc32":
+        return format(zlib.crc32(b) & 0xFFFFFFFF, "08x")
+    if algo == "adler32":
+        return format(zlib.adler32(b) & 0xFFFFFFFF, "08x")
+    h = _new_hash(algo)
+    h.update(b)
+    if algo.startswith("shake"):
+        return h.hexdigest(length)
+    return h.hexdigest()
+
+
+def _chain(data: str, p: dict, algo: str, length: int = 32) -> str:
+    """Girdiyi özetler; 'Tekrar' > 1 ise çıktının hex METNİNİ yeniden özetler."""
+    out = _digest(to_bytes(data, p["in_fmt"]), algo, length)
+    for _ in range(max(1, int(p.get("iterations", 1))) - 1):
+        out = _digest(out.encode("ascii"), algo, length)
+    return out
+
+
 class HashOp(Operation):
     name = "Hash (tüm algoritmalar)"
     category = "Özet / Hash"
@@ -22,62 +52,33 @@ class HashOp(Operation):
 
     def params(self):
         return [Param("algo", "Algoritma", "choice", default="sha256", choices=_HASH_CHOICES),
-                Param("length", "SHAKE çıkış (bayt)", "int", default=32, minimum=1, maximum=512),
+                Param("length", "SHAKE çıkış (bayt)", "int", default=32, minimum=1, maximum=512,
+                      help="Yalnızca shake_128 / shake_256 için geçerlidir; diğer algoritmalarda etkisizdir."),
                 Param("iterations", "Tekrar (iterasyon)", "int", default=1, minimum=1, maximum=10000,
                       help="Çıktıyı (hex metni) tekrar hashler: ör. 5 → algo(algo(algo(algo(algo(x)))))"),
                 IN]
 
-    @staticmethod
-    def _digest(b, algo, length):
-        if algo == "crc32":
-            return format(zlib.crc32(b) & 0xFFFFFFFF, "08x")
-        if algo == "adler32":
-            return format(zlib.adler32(b) & 0xFFFFFFFF, "08x")
-        h = hashlib.new(algo)
-        h.update(b)
-        if algo.startswith("shake"):
-            return h.hexdigest(length)
-        return h.hexdigest()
-
     def run(self, data, p):
-        algo, length = p["algo"], p["length"]
-        out = self._digest(to_bytes(data, p["in_fmt"]), algo, length)
-        for _ in range(max(1, int(p.get("iterations", 1))) - 1):
-            out = self._digest(out.encode("ascii"), algo, length)
-        return out
+        return _chain(data, p, p["algo"], p["length"])
 
 
 class _FixedHash(Operation):
     """Tek, sabit algoritmalı standart özet (anahtarsız)."""
     category = "Özet / Hash"
 
-    def __init__(self, label, algo, shake_len=0):
+    def __init__(self, label, algo):
         self.name = label
         self.algo = algo
-        self.shake_len = shake_len
         self.description = f"Standart {label} özeti (anahtarsız)."
 
     def params(self):
+        a = self.algo
         return [IN,
                 Param("iterations", "Tekrar (iterasyon)", "int", default=1, minimum=1, maximum=10000,
-                      help="Çıktıyı (hex metni) tekrar hashler: ör. 5 → sha256(sha256(sha256(sha256(sha256(x)))))")]
-
-    def _digest(self, b: bytes) -> str:
-        if self.algo == "crc32":
-            return format(zlib.crc32(b) & 0xFFFFFFFF, "08x")
-        if self.algo == "adler32":
-            return format(zlib.adler32(b) & 0xFFFFFFFF, "08x")
-        h = hashlib.new(self.algo)
-        h.update(b)
-        if self.algo.startswith("shake"):
-            return h.hexdigest(self.shake_len or 32)
-        return h.hexdigest()
+                      help=f"Çıktıyı (hex metni) tekrar hashler: ör. 5 → {a}({a}({a}({a}({a}(x)))))")]
 
     def run(self, data, p):
-        out = self._digest(to_bytes(data, p["in_fmt"]))
-        for _ in range(max(1, int(p.get("iterations", 1))) - 1):
-            out = self._digest(out.encode("ascii"))
-        return out
+        return _chain(data, p, self.algo)
 
 
 # Listede kendi başına görünecek standart algoritmalar
@@ -112,6 +113,7 @@ class HMACOp(Operation):
     def run(self, data, p):
         b = to_bytes(data, p["in_fmt"])
         key = to_bytes(p["key"], p["key_fmt"])
+        _new_hash(p["algo"])
         return hmac.new(key, b, p["algo"]).hexdigest()
 
 
