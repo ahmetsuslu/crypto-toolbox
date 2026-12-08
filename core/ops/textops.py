@@ -301,8 +301,10 @@ class DeinterleaveOp(Operation):
         return [Param("stride", "Adım (N)", "int", default=2, minimum=1, maximum=100),
                 Param("mode", "Mod", "choice", default="Tek akış (offset'ten N'er)",
                       choices=["Tek akış (offset'ten N'er)", "Tüm akışları ayır"]),
-                Param("offset", "Offset (tek akış)", "int", default=0, minimum=0, maximum=99),
-                Param("sep", "Akış ayracı (tüm akışlar)", "text", default="\\n"),
+                Param("offset", "Offset (tek akış)", "int", default=0, minimum=0, maximum=99,
+                      active_if=lambda v: str(v.get("mode", "Tek")).startswith("Tek")),
+                Param("sep", "Akış ayracı (tüm akışlar)", "text", default="\\n",
+                      active_if=lambda v: not str(v.get("mode", "Tek")).startswith("Tek")),
                 Param("ignore_ws", "Boşlukları yok say", "bool", default=False)]
 
     def run(self, data, p):
@@ -315,8 +317,22 @@ class DeinterleaveOp(Operation):
         return sep.join(s[i::n] for i in range(n))
 
 
+class ConstantTextOp(Operation):
+    name = "Sabit metin"
+    category = "Metin düzenleme"
+    description = ("Girdiden bağımsız, yazılan metni döndürür (yeniden hesaplanmayan bir ara "
+                   "sonucu reçetede sabitlemek için).")
+
+    def params(self):
+        return [Param("text", "Metin", "multiline", default="")]
+
+    def run(self, data, p):
+        return str(p.get("text") or "")
+
+
 OPERATIONS = [
     RemoveWhitespaceOp(), TrimOp(), CollapseSpacesOp(), ChangeCaseOp(),
     FindReplaceOp(), RemoveCharsOp(), KeepOnlyOp(), LineOpsOp(),
     FilterLinesOp(), ChunkOp(), NormalizeUnicodeOp(), DeinterleaveOp(),
+    ConstantTextOp(),
 ]

@@ -556,6 +556,18 @@ def _bits_to_text(bits, bpg, lsb, reverse_all, encoding, pad):
     return "".join(_safe_chr(v) for v in vals)      # bpg>8: kod noktası
 
 
+def _manual_mode(v):
+    """İkili dizi → metin: Manuel moda özgü alanların etkinlik koşulu."""
+    return v.get("mode") == "Manuel"
+
+
+#: Otomatik modun okuma düzenleri → (aday etiketi, Manuel moddaki "Matris okuma" seçeneği)
+_AUTO_SHAPES = (("col", "sütun-majör", "Sütun-majör (transpoze)"),
+                ("spiral_cw", "spiral⟳", "Spiral ⟳ (saat yönü)"),
+                ("spiral_ccw", "spiral⟲", "Spiral ⟲ (saat tersi)"))
+_ROW_MATRIX = "Satır-majör (düz)"
+
+
 class BinaryToTextOp(Operation):
     name = "İkili dizi → metin (çok yönlü)"
     category = "Dönüşüm"
@@ -566,28 +578,31 @@ class BinaryToTextOp(Operation):
     _PAD = {"At (drop)": "drop", "Sola 0 ekle": "left0", "Sağa 0 ekle": "right0"}
 
     def params(self):
+        # Otomatik modda yalnız Mod ve Grup bit sayısı etkilidir; diğerleri Manuel'e özgüdür
+        man = _manual_mode
         return [
             Param("mode", "Mod", "choice", default="Otomatik tespit",
                   choices=["Otomatik tespit", "Manuel"]),
-            Param("zero", "0 sembolü (boş = oto)", "text", default=""),
-            Param("one", "1 sembolü (boş = oto)", "text", default=""),
+            Param("zero", "0 sembolü (boş = oto)", "text", default="", active_if=man),
+            Param("one", "1 sembolü (boş = oto)", "text", default="", active_if=man),
             Param("bits", "Grup bit sayısı", "int", default=8, minimum=1, maximum=32,
                   help="Manuel modda doğrudan kullanılır. Otomatik modda 8/7/5'in yanı sıra "
                        "bu değer de denenir (değiştirince yeniden hesaplanır)."),
             Param("order", "Grup içi bit sırası", "choice", default="MSB (normal)",
-                  choices=["MSB (normal)", "LSB (grup ters)"]),
-            Param("reverse_all", "Önce tüm biti ters çevir", "bool", default=False),
+                  choices=["MSB (normal)", "LSB (grup ters)"], active_if=man),
+            Param("reverse_all", "Önce tüm biti ters çevir", "bool", default=False, active_if=man),
             Param("matrix", "Matris okuma", "choice", default="Satır-majör (düz)",
                   choices=["Satır-majör (düz)", "Sütun-majör (transpoze)",
-                           "Spiral ⟳ (saat yönü)", "Spiral ⟲ (saat tersi)"]),
+                           "Spiral ⟳ (saat yönü)", "Spiral ⟲ (saat tersi)"], active_if=man),
             Param("cols", "Sütun sayısı (0 = satır sonlarından)", "int", default=0,
                   minimum=0, maximum=100000,
                   help="Manuel mod: düz (tek satır) diziyi bu genişlikte matrise dizer; "
-                       "otomatik modun önerdiği R×C için C. 0 = matris girdideki satır sonlarından."),
+                       "otomatik modun önerdiği R×C için C. 0 = matris girdideki satır sonlarından.",
+                  active_if=man),
             Param("encoding", "Kodlama", "choice", default="ascii",
-                  choices=["ascii", "latin-1", "utf-8"]),
+                  choices=["ascii", "latin-1", "utf-8"], active_if=man),
             Param("pad", "Eksik grup", "choice", default="At (drop)",
-                  choices=["At (drop)", "Sola 0 ekle", "Sağa 0 ekle"]),
+                  choices=["At (drop)", "Sola 0 ekle", "Sağa 0 ekle"], active_if=man),
         ]
 
     def run(self, data, p):
@@ -604,12 +619,7 @@ class BinaryToTextOp(Operation):
                                  f"bulunan {len(distinct)}: {''.join(distinct)[:30]}")
             # Otomatik mod yalnız girdiye ve bit sayısına bakar; diğer alanlar değişince
             # (arayüz her değişiklikte yeniden çalıştırır) aynı ağır hesabı yineleme.
-            key = (data, max(1, int(p["bits"])))
-            cached = self._auto_cache
-            if cached is None or cached[0] != key:
-                cached = (key, self._auto(data, s, distinct, multiline, key[1]))
-                self._auto_cache = cached
-            return cached[1]
+            return self._auto_result(data, p)[1]
         # Manuel
         zero = (p["zero"] or "")[:1]
         one = (p["one"] or "")[:1]
@@ -657,32 +667,71 @@ class BinaryToTextOp(Operation):
             return "spiral_ccw"
         return "row"
 
-    _auto_cache = None      # (anahtar, çıktı): son otomatik sonuç
+    _auto_cache = None      # (anahtar, (adaylar, çıktı)): son otomatik sonuç
 
-    def _auto(self, data, s, distinct, multiline, user_bits=8):
+    def _auto_result(self, data, p):
+        """Otomatik modun (adaylar, metin çıktısı) çifti; girdi ve bit sayısı değişmedikçe önbellekten.
+
+        Girdi tam 2 farklı (boşluk dışı) karakter içermezse ValueError."""
+        s = re.sub(r"\s+", "", data)
+        distinct = sorted(set(s))
+        if len(distinct) != 2:
+            raise ValueError(f"İkili dizi tam 2 farklı karakter içermeli; "
+                             f"bulunan {len(distinct)}: {''.join(distinct)[:30]}")
+        multiline = len(data.strip().splitlines()) > 1
+        key = (data, max(1, int(p.get("bits", 8))))
+        cached = self._auto_cache
+        if cached is None or cached[0] != key:
+            cands, meta = self._auto_cands(data, s, distinct, multiline, key[1])
+            cached = (key, (cands, self._auto_text(s, distinct, multiline, cands, meta)))
+            self._auto_cache = cached
+        return cached[1]
+
+    def candidates(self, data, p):
+        """Otomatik modun TÜM adayları, skora göre azalan: [(skor, etiket, tam_metin, apply_dict)].
+
+        apply_dict, aracı Manuel modda aynı metne götüren parametrelerdir (mode="Manuel",
+        zero, one, bits, order, reverse_all, matrix, cols, encoding, pad): aracın varsayılan
+        değerleriyle birleştirilip run() edilince tam_metin'i verir. Metin kırpılmaz. Otomatik
+        modun metin çıktısı bu listenin ilk 10 adayından üretilir. Girdi tam 2 farklı karakter
+        içermezse ValueError; boş girdi → []. Her çağrı yeni liste ve yeni apply_dict
+        sözlükleri döndürür (yerinde değiştirmek önbelleği ve sonraki çağrıları etkilemez).
+        """
+        if not re.sub(r"\s+", "", data):
+            return []
+        return [(sc, label, text, dict(apply))
+                for sc, label, text, apply in self._auto_result(data, p)[0]]
+
+    @staticmethod
+    def _apply_dict(zero, one, bpg, lsb, rev, matrix, cols):
+        return {"mode": "Manuel", "zero": zero, "one": one, "bits": bpg,
+                "order": "LSB (grup ters)" if lsb else "MSB (normal)", "reverse_all": rev,
+                "matrix": matrix, "cols": cols, "encoding": "ascii", "pad": "At (drop)"}
+
+    def _auto_cands(self, data, s, distinct, multiline, user_bits=8):
+        """Otomatik modun aday listesi ve başlık bilgisi: ([(skor, etiket, metin, apply)], meta)."""
         from .analysis import _english_score, _printable_ratio
-        a, b = distinct
-        _SHAPE = (("col", "sütun-majör"), ("spiral_cw", "spiral⟳"), ("spiral_ccw", "spiral⟲"))
         # Varsayılan 8/7/5 + kullanıcının seçtiği grup bit sayısı (büyükten küçüğe)
         bpgs = sorted({8, 7, 5, user_bits}, reverse=True)
         cands = []
         n_shapes = 0
         all_shapes = None                       # None → matris denemesi yapılmadı
+        a, b = distinct
         for zero, one in ((a, b), (b, a)):
             base = _bits_from(s, zero, one)
             seen = set()
-            readouts = []                       # (etiket, bitdizisi)
+            readouts = []                       # (etiket, bitdizisi, matris seçeneği, sütun)
 
-            def add(label, bits0):
+            def add(label, bits0, matrix=_ROW_MATRIX, cols=0):
                 if bits0 and bits0 not in seen:
                     seen.add(bits0)
-                    readouts.append((label, bits0))
+                    readouts.append((label, bits0, matrix, cols))
 
             add("satır-majör", base)
             if multiline:                        # girdi zaten matris biçiminde verildiyse
-                for lay, tag in _SHAPE:
+                for lay, tag, mx in _AUTO_SHAPES:
                     try:
-                        add(f"{tag} (verilen)", _grid_bits(data, zero, one, lay))
+                        add(f"{tag} (verilen)", _grid_bits(data, zero, one, lay), mx)
                     except ValueError:           # dikdörtgen değil: spiral okunamaz
                         pass
             if len(base) <= 20000:               # düz diziyi olası matrislere diz (kare şart değil)
@@ -690,10 +739,10 @@ class BinaryToTextOp(Operation):
                 n_shapes = len(shapes)
                 all_shapes = len(_factor_shapes(len(base), max_shapes=10 ** 9))
                 for (r, c) in shapes:
-                    for lay, tag in _SHAPE:
-                        add(f"{tag} {r}×{c}", _read_shape(base, r, c, lay))
+                    for lay, tag, mx in _AUTO_SHAPES:
+                        add(f"{tag} {r}×{c}", _read_shape(base, r, c, lay), mx, c)
 
-            for label, bits0 in readouts:
+            for label, bits0, matrix, cols in readouts:
                 for bpg in bpgs:
                     for lsb in (False, True):
                         for rev in (False, True):
@@ -701,10 +750,20 @@ class BinaryToTextOp(Operation):
                             if not txt:
                                 continue
                             sc = _printable_ratio(txt) * 0.4 + _english_score(txt) * 0.6
-                            cands.append((sc, zero, one, label, bpg, lsb, rev, txt))
+                            tag = (f"'{zero}'=0 '{one}'=1 · {bpg}bit · {'LSB' if lsb else 'MSB'} · "
+                                   f"{label}" + (" · ters-bit" if rev else ""))
+                            cands.append((sc, tag, txt,
+                                          self._apply_dict(zero, one, bpg, lsb, rev, matrix, cols)))
         if not cands:
             raise ValueError("Çözülebilir aday üretilemedi")
         cands.sort(key=lambda t: t[0], reverse=True)
+        return cands, (bpgs, n_shapes, all_shapes)
+
+    @staticmethod
+    def _auto_text(s, distinct, multiline, cands, meta):
+        """Otomatik modun metin çıktısı (başlık + skora göre ilk 10 aday)."""
+        bpgs, n_shapes, all_shapes = meta
+        a, b = distinct
         head = f"# Otomatik ikili→metin · {len(s)} hane · semboller: '{a}' / '{b}'"
         if multiline:
             head += " · verilen matris + "
@@ -721,14 +780,10 @@ class BinaryToTextOp(Operation):
         shown = cands[:10]
         lines = [head, f"# (skora göre en olası {len(shown)} / {len(cands)} aday; manuel modda bu "
                        f"ayarları girebilirsin — R×C için 'Sütun sayısı' = C)", ""]
-        for sc, zero, one, label, bpg, lsb, rev, txt in shown:
-            order = "LSB" if lsb else "MSB"
-            tag = (f"'{zero}'=0 '{one}'=1 · {bpg}bit · {order} · {label}"
-                   + (" · ters-bit" if rev else ""))
+        for sc, tag, txt, _apply in shown:
             disp = txt.replace("\n", "⏎")          # aday metni kırpılmaz
             lines.append(f"[{sc:.2f}] {tag}\n        {disp}")
         return "\n".join(lines)
-
 
 OPERATIONS = [LetterDigitOp(), BigIntBytesOp(), LetterBigIntOp(), ABBinaryOp(),
               SpiralOp(), RadixOp(), BinaryToTextOp()]

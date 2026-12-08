@@ -7,6 +7,7 @@ kurulum uyarısı verir.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from types import MappingProxyType
 
 from ..operation import Operation, Param
@@ -43,7 +44,21 @@ DIR_STREAM = Param("direction", "Yön", "choice", default="Decrypt", choices=["E
                         "yalnızca 'Oto' giriş/çıkış formatını belirler.")
 KEYFMT = Param("key_fmt", "Anahtar formatı", "choice", default="UTF-8",
                choices=["UTF-8", "Hex", "Base64"])
-IVFMT = Param("iv_fmt", "IV formatı", "choice", default="Hex", choices=["Hex", "UTF-8", "Base64"])
+
+# Blok şifre alanlarının etkinlik koşulları (yalnız arayüz ipucu; run() değerleri yine alır)
+def _uses_iv(v):
+    """ECB dışındaki her mod IV/nonce kullanır (GCM: nonce)."""
+    return v.get("mode") != "ECB"
+
+
+def _uses_padding(v):
+    """PKCS7 dolgusu yalnız ECB/CBC'de geçerlidir."""
+    return v.get("mode") in ("ECB", "CBC")
+
+
+# Yalnız blok şifre ailesinde kullanılır (koşulu bu aileye özgüdür)
+IVFMT = Param("iv_fmt", "IV formatı", "choice", default="Hex", choices=["Hex", "UTF-8", "Base64"],
+              active_if=_uses_iv)
 OUT = Param("out_fmt", "Çıkış formatı", "choice", default=AUTO, choices=[AUTO] + BYTE_OUTPUT_FORMATS,
             help="Oto: Encrypt → Base64; Decrypt → UTF-8 (geçerli UTF-8 değilse Hex).")
 
@@ -60,7 +75,8 @@ def _iv(example):
     return Param("iv", "IV / Nonce", "text", default=example, placeholder=example,
                  help="CBC/CFB/CFB8/OFB: IV (blok boyu kadar). CTR: tam blok başlangıç sayacı "
                       "(blok boyu kadar; OpenSSL -iv ile aynı). GCM: nonce (genelde 12 bayt). "
-                      "ECB'de yok sayılır. " + _ZERO_NOTE)
+                      "ECB'de yok sayılır. " + _ZERO_NOTE,
+                 active_if=_uses_iv)
 
 
 def _in():
@@ -137,6 +153,8 @@ _LEGACY_DEFAULTS = MappingProxyType({"strict_pad": False})
 STRICT = Param("strict_pad", "Dolgu geçersizse hata ver", "bool", default=True,
                help="Çözmede PKCS7 dolgusu geçersizse (yanlış anahtar/parola/IV/mod'un en ucuz "
                     "işareti) hata verir. Kapatılırsa ham çözülmüş bloklar olduğu gibi gösterilir.")
+# STRICT OpenSSL AES ile paylaşılır; blok şifrelerin koşullu kopyası (ad ve varsayılan aynı)
+_STRICT_BLOCK = replace(STRICT, active_if=_uses_padding)
 
 
 class _BlockCipher(Operation):
@@ -159,8 +177,9 @@ class _BlockCipher(Operation):
                 Param("padding", "Dolgu (PKCS7)", "bool", default=True,
                       help="Yalnız ECB/CBC'de geçerlidir (diğer modlarda etkisizdir). Decrypt'te sonda "
                            "geçerli PKCS7 dolgusu varsa kaldırılır; dolgusuz/ham veri (ör. anahtar "
-                           "bloğu) çözerken kapatın, yoksa sondaki 01 / 02 02 … baytları silinebilir."),
-                STRICT,
+                           "bloğu) çözerken kapatın, yoksa sondaki 01 / 02 02 … baytları silinebilir.",
+                      active_if=_uses_padding),
+                _STRICT_BLOCK,
                 _in(), OUT]
 
     def _ctr(self, key, iv):

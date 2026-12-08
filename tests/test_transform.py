@@ -702,6 +702,60 @@ class DeinterleaveTest(unittest.TestCase):
         self.assertEqual(self.run_op("012345", mode=allm, sep=" | "), "024 | 135")
         self.assertEqual(self.run_op("012345", stride=3, mode=allm, sep=""), "03\n14\n25")
 
+    def test_field_conditions_follow_mode(self):
+        # UX planı Aşama 5: offset yalnız tek akışta, ayraç yalnız tüm akışlarda etkin
+        from core.operation import is_active
+        prm = {p.name: p for p in self.op.params()}
+        for mode, single in ((self.ONE, True), ("Tek akış", True), ("Tüm akışları ayır", False)):
+            with self.subTest(mode=mode):
+                v = {"mode": mode}
+                self.assertIs(is_active(prm["offset"], v), single)
+                self.assertIs(is_active(prm["sep"], v), not single)
+                self.assertTrue(is_active(prm["stride"], v))
+                self.assertTrue(is_active(prm["ignore_ws"], v))
+        # mod eksikse varsayılan (tek akış) sayılır
+        self.assertTrue(is_active(prm["offset"], {}))
+        self.assertFalse(is_active(prm["sep"], {}))
+
+
+class ConstantTextTest(unittest.TestCase):
+    """'Sabit metin': girdiden bağımsız, yazılan metni döndürür (UX planı Aşama 8b)."""
+
+    def setUp(self):
+        from core.ops.textops import ConstantTextOp
+        self.op = ConstantTextOp()
+
+    def test_declaration(self):
+        self.assertEqual(self.op.name, "Sabit metin")
+        self.assertEqual(self.op.category, "Metin düzenleme")
+        self.assertEqual(self.op.description,
+                         "Girdiden bağımsız, yazılan metni döndürür (yeniden hesaplanmayan bir ara "
+                         "sonucu reçetede sabitlemek için).")
+        params = self.op.params()
+        self.assertEqual(len(params), 1)
+        self.assertEqual((params[0].name, params[0].ptype, params[0].default),
+                         ("text", "multiline", ""))
+
+    def test_ignores_input(self):
+        for data in ("", "attack at dawn", "x" * 5000):
+            with self.subTest(n=len(data)):
+                self.assertEqual(self.op.run(data, {"text": "LEMON\nyellowsubmarine"}),
+                                 "LEMON\nyellowsubmarine")
+        self.assertEqual(self.op.run("girdi", {"text": ""}), "")
+
+    def test_text_is_never_trimmed(self):
+        text = "  baş ve son boşluk korunur  \n\n" + "ç" * 4100
+        self.assertEqual(self.op.run("", {"text": text}), text)
+
+    def test_registered(self):
+        from core.ops import build_registry
+        reg = build_registry()
+        op = reg.get("Sabit metin")
+        self.assertIsNotNone(op)
+        self.assertIn(op, reg.by_category("Metin düzenleme"))
+        self.assertEqual(op.run("girdi", {"text": "sabit"}), "sabit")
+        self.assertEqual(len(reg.all()), 95)
+
 
 if __name__ == "__main__":
     unittest.main()

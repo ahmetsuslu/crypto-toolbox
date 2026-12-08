@@ -283,5 +283,118 @@ class BinaryToTextTest(unittest.TestCase):
         self.assertIn("58 boyuttan 40", out.splitlines()[0])
 
 
+class BinaryCandidatesTest(unittest.TestCase):
+    """UX planı Aşama 8b 'İkili dizi adayları': candidates() → (skor, etiket, tam_metin, apply_dict)."""
+
+    APPLY_KEYS = {"mode", "zero", "one", "bits", "order", "reverse_all", "matrix", "cols",
+                  "encoding", "pad"}
+
+    def setUp(self):
+        self.op = BinaryToTextOp()
+        self.defaults = {prm.name: prm.default for prm in self.op.params()}
+
+    def cands(self, data, **kw):
+        return self.op.candidates(data, {**self.defaults, **kw})
+
+    def assert_all_reproducible(self, data):
+        cands = self.cands(data)
+        self.assertTrue(cands)
+        for sc, label, text, apply in cands:
+            self.assertEqual(set(apply), self.APPLY_KEYS)
+            self.assertEqual(apply["mode"], "Manuel")
+            self.assertEqual(self.op.run(data, {**self.defaults, **apply}), text,
+                             f"aday Manuel modda aynı metni vermeli: {label}")
+        return cands
+
+    def test_poster_matrix_every_candidate_reproduces(self):
+        cands = self.assert_all_reproducible(MATRIX)
+        sc, label, text, apply = cands[0]
+        self.assertEqual(text, SEED)
+        self.assertEqual((apply["matrix"], apply["cols"], apply["bits"], apply["order"]),
+                         ("Spiral ⟲ (saat tersi)", 0, 8, "MSB (normal)"))
+        self.assertIn("(verilen)", label)
+
+    def test_flat_196_bits_every_candidate_reproduces(self):
+        flat = MATRIX.replace("\n", "")
+        cands = self.assert_all_reproducible(flat)
+        sc, label, text, apply = cands[0]
+        self.assertEqual(text, SEED)
+        self.assertEqual((apply["matrix"], apply["cols"]), ("Spiral ⟲ (saat tersi)", 14))
+        self.assertIn("14×14", label)
+        # düz dizinin r×c adaylarında Sütun sayısı = c
+        for _sc, label, _text, apply in cands:
+            if "×" in label:
+                c = int(label.rsplit("×", 1)[1].split()[0])
+                self.assertEqual(apply["cols"], c)
+            else:
+                self.assertEqual(apply["cols"], 0)
+
+    def test_other_symbols_and_bit_widths_reproduce(self):
+        self.assert_all_reproducible(enc_ab("attack at dawn"))
+        self.assert_all_reproducible(enc_ab("LEMON yellowsubmarine", bpg=7))
+        self.assert_all_reproducible(enc_ab("attack at dawn", zero="x", one="y", reverse_all=True))
+        self.assert_all_reproducible("0101\n011\n01100110")          # düzensiz satırlar: spiral yok
+
+    def test_sorted_by_score_and_untruncated(self):
+        long_text = "attack at dawn " * 20
+        cands = self.cands(enc_ab(long_text))
+        scores = [c[0] for c in cands]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertEqual(cands[0][2], long_text)
+        self.assertFalse(any(c[2].endswith("…") for c in cands))
+
+    def test_auto_text_is_built_from_the_candidate_list(self):
+        flat = MATRIX.replace("\n", "")
+        out = self.op.run(flat, {**self.defaults, "mode": "Otomatik tespit"})
+        cands = self.cands(flat)
+        lines = out.splitlines()
+        self.assertIn(f"en olası 10 / {len(cands)} aday", lines[1])
+        shown = [ln for ln in lines if ln.startswith("[")]
+        self.assertEqual(shown, [f"[{sc:.2f}] {label}" for sc, label, _t, _a in cands[:10]])
+        self.assertEqual(top_candidate(out), cands[0][2])
+
+    def test_user_bits_adds_candidates_and_is_reproducible(self):
+        plain = "1234, 5678? 90."                  # 6 bitlik gruba sığan (< 64) karakterler
+        data = enc_ab(plain, bpg=6)
+        cands = self.cands(data, bits=6)
+        self.assertIn(plain, [c[2] for c in cands])
+        self.assertNotIn(plain, [c[2] for c in self.cands(data)])   # 6 bit varsayılanda denenmez
+        cands = [c for c in cands if c[2] == plain]
+        self.assertEqual(cands[0][3]["bits"], 6)
+        for _sc, label, text, apply in cands:
+            self.assertEqual(self.op.run(data, {**self.defaults, **apply}), text, label)
+
+    def test_candidates_ignore_mode_and_manual_fields(self):
+        flat = MATRIX.replace("\n", "")
+        a = self.cands(flat)
+        b = self.cands(flat, mode="Manuel", order="LSB (grup ters)", reverse_all=True,
+                       matrix="Spiral ⟳ (saat yönü)", encoding="utf-8", pad="Sola 0 ekle", cols=7)
+        self.assertEqual(a, b)
+
+    def test_empty_and_non_binary_input(self):
+        self.assertEqual(self.cands(""), [])
+        self.assertEqual(self.cands(" \n "), [])
+        with self.assertRaises(ValueError):
+            self.cands("abc")
+
+    def test_returned_list_is_a_copy(self):
+        flat = MATRIX.replace("\n", "")
+        first = self.cands(flat)
+        first.clear()
+        self.assertTrue(self.cands(flat))
+
+    def test_apply_dicts_are_not_shared_between_calls(self):
+        flat = MATRIX.replace("\n", "")
+        first = self.cands(flat)
+        expected = dict(first[0][3])
+        first[0][3]["zero"] = "X"                 # arayüz sözlüğü yerinde değiştirse bile…
+        first[0][3]["bits"] = 5
+        again = self.cands(flat)
+        self.assertEqual(again[0][3], expected)   # …önbellek ve sonraki çağrılar etkilenmez
+        self.assertIsNot(again[0][3], first[0][3])
+        out = self.op.run(flat, {**self.defaults, "mode": "Otomatik tespit"})
+        self.assertEqual(top_candidate(out), SEED)
+
+
 if __name__ == "__main__":
     unittest.main()

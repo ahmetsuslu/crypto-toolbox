@@ -1156,5 +1156,313 @@ class BruteStopTextTest(unittest.TestCase):
             A.DECODERS = old
         self.assertEqual(res["sweep"], [("Base64", None)])
 
+
+# --------------------------------------------------------------------------- #
+class StepSpecsTest(unittest.TestCase):
+    """UX planı Aşama 8b 'Adım kaydı': adımın isteğe bağlı dördüncü öğesi {"op", "values"}.
+
+    Doğruluk ölçütü: registry.get(op).run(önceki_metin, values) == adımın sonucu (ilk adımda önceki
+    metin sonuç sözlüğündeki "input")."""
+
+    KEY = "LEMON"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.reg = build_registry()
+
+    def check_all(self, res):
+        """Tüm adayların tüm kayıtlarını doğrular; kayıt sayısını ve araç adlarını döndürür."""
+        n, ops = 0, set()
+        for which in ("ranked", "other"):
+            for _sc, steps in res.get(which, []):
+                prev = res["input"]
+                for step in steps:
+                    self.assertIn(len(step), (3, 4))
+                    if len(step) == 4:
+                        spec = step[3]
+                        self.assertEqual(set(spec), {"op", "values"})
+                        op = self.reg.get(spec["op"])
+                        self.assertIsNotNone(op, spec["op"])
+                        # TAM parametre sözlüğü: aracın her parametresi var
+                        self.assertLessEqual({p.name for p in op.params()}, set(spec["values"]))
+                        self.assertEqual(op.run(prev, spec["values"]), step[2],
+                                         f"{step[0]} [{step[1]}]")
+                        n += 1
+                        ops.add(spec["op"])
+                    prev = step[2]
+        return n, ops
+
+    @staticmethod
+    def plain_steps(res):
+        """Kayıtsız karşılaştırma için (skor, [(algo, parametre, sonuç), …])."""
+        return {w: [(sc, [tuple(st[:3]) for st in steps]) for sc, steps in res[w]]
+                for w in ("ranked", "other") if w in res}
+
+    def test_default_steps_follow_the_module_switch(self):
+        # Varsayılan biçim STEP_SPECS'i izler: kapalıyken hep üçlü, açıkken kayıtlı adımlar dörtlü.
+        # (Açmanın arayüz için güvenli olduğunu StepSpecsConsumerTest denetler.)
+        res = unified_brute(vig_enc(PANGRAM, self.KEY), [self.KEY], depth=1)
+        st = magic(b64(PANGRAM))
+        self.assertTrue(res["ranked"])
+        lens = {len(x) for w in ("ranked", "other") for _sc, steps in res[w] for x in steps}
+        lens |= {len(x) for _sc, steps in st["ranked"] for x in steps}
+        if A.STEP_SPECS:
+            self.assertIn(4, lens)
+        else:
+            self.assertEqual(lens, {3})
+
+    def test_brute_specs_reproduce_every_result(self):
+        inputs = [vig_enc(PANGRAM, self.KEY), b64(rot13(PANGRAM)), b64(PANGRAM.encode().hex()),
+                  caesar_enc(PANGRAM, 7), " ".join(format(b, "08b") for b in PANGRAM.encode())]
+        seen = set()
+        for text in inputs:
+            with self.subTest(text=text[:20]):
+                res = unified_brute(text, [self.KEY], depth=2, specs=True)
+                n, ops = self.check_all(res)
+                self.assertGreater(n, 0)
+                seen |= ops
+        self.assertLessEqual({"Vigenère", "Beaufort", "Bifid", "Four-square", "Base64",
+                              "Base16 / Hex", "ROT13", "Caesar / ROT-N", "Spiral kodlama",
+                              "XOR (anahtarlı)", "İkili (Binary)"}, seen)
+
+    def test_caesar_spec_carries_the_found_shift(self):
+        res = unified_brute(caesar_enc(PANGRAM, 7), [], depth=1, enabled=only("shifts"), specs=True)
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertEqual(step[3], {"op": "Caesar / ROT-N",
+                                   "values": {"direction": "Decode", "shift": 7}})
+
+    def test_keyed_spec_has_the_full_key_and_all_parameters(self):
+        res = unified_brute(vig_enc(PANGRAM, self.KEY), [self.KEY], depth=1,
+                            enabled=only("classical"), specs=True)
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertEqual(step[3], {"op": "Vigenère", "values": {"direction": "Decode", "key": self.KEY}})
+
+    def test_four_square_spec_fills_both_keys(self):
+        res = unified_brute(vig_enc(PANGRAM, self.KEY), [self.KEY], depth=1,
+                            enabled=only("classical"), specs=True)
+        specs = [st[-1][3] for w in ("ranked", "other") for _sc, st in res[w]
+                 if st[-1][0] == "Four-square"]
+        self.assertTrue(specs)
+        self.assertEqual(specs[0]["values"], {"direction": "Decode", "key1": self.KEY, "key2": self.KEY})
+
+    @unittest.skipUnless(_HAVE_CRYPTO, "pycryptodome yok")
+    def test_aes_and_openssl_specs(self):
+        from core.ops.modern import AESOp
+        aes_ct = AESOp().run(PANGRAM, {"direction": "Encrypt", "key": "yellowsubmarine!",
+                                       "key_fmt": "UTF-8", "mode": "ECB", "iv": "", "iv_fmt": "Hex",
+                                       "padding": True, "in_fmt": "UTF-8", "out_fmt": "Base64"})
+        res = unified_brute(aes_ct, ["yellowsubmarine!"], depth=1, enabled=only("aes"), specs=True)
+        self.check_all(res)
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertEqual(step[3]["op"], "AES")
+        self.assertIs(step[3]["values"]["strict_pad"], False)       # run()'ın eksik anahtar davranışı
+        osl_ct = OpenSSLAESOp().run(PANGRAM, {"direction": "Encrypt", "cipher": "aes-256-cbc",
+                                              "md": "sha256", "in_fmt": "UTF-8", "out_fmt": "Base64",
+                                              "password": hashlib.sha256(b"LEMON").hexdigest()})
+        res = unified_brute(osl_ct, ["LEMON"], depth=1, enabled=only("openssl"), specs=True)
+        self.check_all(res)
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertEqual(step[3]["op"], "OpenSSL AES (enc -pass)")
+        self.assertEqual(step[3]["values"]["password"], hashlib.sha256(b"LEMON").hexdigest())
+
+    @unittest.skipUnless(_HAVE_CRYPTO, "pycryptodome yok")
+    def test_iv_prefixed_aes_step_has_no_spec(self):
+        from Crypto.Cipher import AES as _AES
+        from Crypto.Util.Padding import pad as _pad
+        key = hashlib.sha256(b"LEMON").digest()
+        iv = bytes(range(16))
+        ct = iv + _AES.new(key, _AES.MODE_CBC, iv).encrypt(_pad(PANGRAM.encode(), 16))
+        res = unified_brute(base64.b64encode(ct).decode(), ["LEMON"], depth=1,
+                            enabled=only("aes"), specs=True)
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertIn("IV=ön16", step[1])
+        self.assertEqual(len(step), 3)          # tek araç adımıyla ifade edilemez
+        self.check_all(res)
+
+    def test_xor_byte_form_specs_are_verified(self):
+        ct = xor_bytes(PANGRAM, b"LEMON")
+        for enc in (ct.hex(), base64.b64encode(ct).decode()):
+            with self.subTest(enc=enc[:10]):
+                res = unified_brute(enc, ["LEMON"], depth=1, enabled=only("xor"), specs=True)
+                self.check_all(res)
+                step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+                self.assertEqual(step[3]["op"], "XOR (anahtarlı)")
+
+    def test_specs_do_not_change_ranking_scores_or_steps(self):
+        for text in (b64(PANGRAM), vig_enc(PANGRAM, self.KEY)):
+            with self.subTest(text=text[:20]):
+                off = unified_brute(text, [self.KEY], depth=2)
+                on = unified_brute(text, [self.KEY], depth=2, specs=True)
+                self.assertEqual(self.plain_steps(off), self.plain_steps(on))
+                self.assertEqual(off["sweep"], on["sweep"])
+                self.assertEqual(off["nodes"], on["nodes"])
+
+    def test_module_switch_turns_specs_on(self):
+        old = A.STEP_SPECS
+        A.STEP_SPECS = True
+        try:
+            res = unified_brute(b64(PANGRAM), [], depth=1, enabled=only("encoding"))
+            st = AutoAnalyzeOp()._analyze(b64(PANGRAM), {"depth": 2, "time_budget": 60})
+            off = unified_brute(b64(PANGRAM), [], depth=1, enabled=only("encoding"), specs=False)
+        finally:
+            A.STEP_SPECS = old
+        self.assertEqual(len(next(s for _sc, s in res["ranked"] if s[-1][2] == PANGRAM)[-1]), 4)
+        self.assertEqual(len(next(s for _sc, s in st["ranked"] if s[-1][2] == PANGRAM)[-1]), 4)
+        self.assertTrue(all(len(x) == 3 for _sc, s in off["ranked"] for x in s))
+
+    def test_magic_specs_reproduce_and_base64_is_a_real_step(self):
+        for text in (b64(PANGRAM), b64(b64(PANGRAM)), rot13(PANGRAM), b64(PANGRAM.encode().hex()),
+                     "attack%20at%20dawn", ".... . .-.. .-.. --- / .-- --- .-. .-.. -.."):
+            with self.subTest(text=text[:20]):
+                st = AutoAnalyzeOp()._analyze(text, {"depth": 3, "time_budget": 60, "specs": True})
+                self.check_all(st)
+        st = AutoAnalyzeOp()._analyze(b64(PANGRAM), {"depth": 3, "time_budget": 60, "specs": True})
+        steps = next(s for _sc, s in st["ranked"] if s[-1][2] == PANGRAM)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0][3], {"op": "Base64", "values": {"direction": "Decode", "urlsafe": False,
+                                                                  "in_fmt": "UTF-8", "out_fmt": "UTF-8"}})
+        url = AutoAnalyzeOp()._analyze("attack%20at%20dawn", {"depth": 1, "time_budget": 60, "specs": True})
+        step = next(s for _sc, s in url["ranked"] if s[-1][2] == "attack at dawn")[-1]
+        self.assertEqual(step[3]["op"], "URL kodlama")
+
+    def test_magic_text_report_accepts_specs(self):
+        op = AutoAnalyzeOp()
+        plain = op.run(b64(PANGRAM), {"depth": 2, "time_budget": 60})
+        with_specs = op.run(b64(PANGRAM), {"depth": 2, "time_budget": 60, "specs": True})
+        self.assertEqual(plain, with_specs)
+        self.assertIn("1. Base64 → " + PANGRAM, with_specs)
+
+    def test_unverifiable_decoder_step_stays_a_triple(self):
+        # çözücü ile araç ayrışırsa (burada: araç başka sonuç verir) kayıt eklenmez
+        from core.ops.encoding import Base64Op
+        old = Base64Op.run
+        Base64Op.run = lambda self, data, p: "farklı"
+        A._DECODER_OPS = None
+        try:
+            res = unified_brute(b64(PANGRAM), [], depth=1, enabled=only("encoding"), specs=True)
+        finally:
+            Base64Op.run = old
+            A._DECODER_OPS = None
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertEqual(len(step), 3)
+
+    def test_long_key_is_written_in_full(self):
+        key = ("yellowsubmarine" * 7)[:91]
+        res = unified_brute(vig_enc(PANGRAM, key), [key], depth=1, enabled=only("classical", "xor"),
+                            specs=True)
+        step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        self.assertEqual(step[1], f"anahtar={key}")
+        self.assertEqual(step[3]["values"]["key"], key)
+        params = [st[1] for w in ("ranked", "other") for _sc, s in res[w] for st in s]
+        params += [label for label, _r in res["sweep"]]
+        self.assertFalse(any("…" in p for p in params))
+        self.assertTrue(any(f"md5({key}) [hex]" in p for p in params))
+
+    def test_full_records_are_built_once_per_tool_and_parameters(self):
+        # Bellek: TAM parametre sözlüğü (_op_values) adım başına değil, aramada aynı araç +
+        # parametre başına BİR kez kurulur; o adımlar aynı kayıt sözlüğünü paylaşır.
+        calls, made = [], []
+        real_values, real_make = A._op_values, A._make_step
+
+        def spy_values(op, kw):
+            calls.append(op.name)
+            return real_values(op, kw)
+
+        def spy_make(name, params, out, spec, src, cache=None):
+            if spec is not None:
+                made.append(name)
+            return real_make(name, params, out, spec, src, cache)
+
+        A._op_values, A._make_step = spy_values, spy_make
+        try:
+            res = unified_brute(b64(vig_enc(PANGRAM, self.KEY)), [self.KEY, "yellowsubmarine"],
+                                depth=2, specs=True)
+        finally:
+            A._op_values, A._make_step = real_values, real_make
+        recs = [st[3] for w in ("ranked", "other") for _sc, s in res[w] for st in s if len(st) == 4]
+        self.assertGreater(len(recs), 100)
+        self.assertLess(len(calls) * 20, len(made))     # adım başına değil, araç + parametre başına
+        self.assertLess(len({id(r) for r in recs}) * 20, len(recs))
+        content = {}
+        for r in {id(r): r for r in recs}.values():     # aynı içerikli iki ayrı sözlük yok
+            k = (r["op"], tuple(sorted(r["values"].items(), key=lambda kv: kv[0])))
+            self.assertNotIn(k, content)
+            content[k] = r
+        self.check_all(res)
+
+    def test_step_records_are_shared_per_search_not_across_searches(self):
+        from core.ops.classical import VigenereOp
+        op, cache = VigenereOp(), {}
+        kw = {"direction": "Decode", "key": self.KEY}
+        a = A._make_step("Vigenère", "p", "x", (op, dict(kw), True), "s", cache)
+        b = A._make_step("Vigenère", "p", "y", (op, dict(kw), True), "t", cache)
+        c = A._make_step("Vigenère", "p", "y", (op, dict(kw, key="ORANGE"), True), "t", cache)
+        self.assertIs(a[3], b[3])
+        self.assertIsNot(a[3], c[3])
+        self.assertEqual(c[3]["values"]["key"], "ORANGE")
+        d = A._make_step("Vigenère", "p", "x", (op, dict(kw), True), "s")     # önbelleksiz
+        self.assertEqual(d[3], a[3])
+        self.assertIsNot(d[3], a[3])
+        self.assertEqual(A._make_step("a", "—", "b", None, "x", cache), ("a", "—", "b"))
+        # iki ayrı arama kayıt sözlüğü paylaşmaz (birinin tüketicisi ötekini etkileyemez)
+        r1 = unified_brute(vig_enc(PANGRAM, self.KEY), [self.KEY], depth=1, specs=True)
+        r2 = unified_brute(vig_enc(PANGRAM, self.KEY), [self.KEY], depth=1, specs=True)
+        s1 = next(st for _sc, st in r1["ranked"] if st[-1][2] == PANGRAM)[-1][3]
+        s2 = next(st for _sc, st in r2["ranked"] if st[-1][2] == PANGRAM)[-1][3]
+        self.assertEqual(s1, s2)
+        self.assertIsNot(s1, s2)
+
+
+class StepSpecsConsumerTest(unittest.TestCase):
+    """Adım kaydı açıkken (dörtlü adım) arayüz tüketicileri çökmemeli: Tam Brute-Force sonuç
+    ekranı (aday çizimi + `_cap`), Otomatik analiz ekranı ve akış penceresi.
+
+    Tüketici adımı henüz üçlü açıyorsa ve STEP_SPECS kapalıysa test ATLANIR (varsayılan biçim
+    üçlü olduğundan arayüz bugün güvende). STEP_SPECS açıkken aynı hata testi KIRMIZI yapar."""
+
+    @classmethod
+    def setUpClass(cls):
+        _env.qapp()
+        cls.enc = b64(PANGRAM)
+        cls.res = unified_brute(cls.enc, ["LEMON"], depth=2, specs=True)
+        cls.st = AutoAnalyzeOp()._analyze(cls.enc, {"depth": 2, "time_budget": 60, "specs": True})
+        for r in (cls.res, cls.st):
+            assert any(len(x) == 4 for _sc, s in r["ranked"] for x in s), "dörtlü adım yok"
+
+    def consume(self, what, fn):
+        try:
+            return fn()
+        except ValueError as e:
+            if A.STEP_SPECS or "unpack" not in str(e):
+                raise
+            self.skipTest(f"{what} adımı henüz üçlü açıyor (STEP_SPECS kapalı): {e}")
+
+    def test_brute_results_view(self):
+        from gui.rich_output import RichOutput
+        view = RichOutput()
+        self.consume("RichOutput.set_brute_results", lambda: view.set_brute_results(self.res))
+        self.assertIn(PANGRAM, view.toPlainText())
+        self.consume("RichOutput.set_brute_results (süzgeç)",
+                     lambda: view.set_brute_results(self.res, "quick"))
+        view.deleteLater()
+        _env.pump()
+
+    def test_magic_view(self):
+        from gui.rich_output import RichOutput
+        view = RichOutput()
+        self.consume("RichOutput.set_magic", lambda: view.set_magic(self.st))
+        self.assertIn(PANGRAM, view.toPlainText())
+        view.deleteLater()
+        _env.pump()
+
+    def test_flow_dialog(self):
+        from gui.flow import FlowDialog
+        steps = next(s for _sc, s in self.res["ranked"] if s[-1][2] == PANGRAM)
+        dlg = self.consume("FlowDialog", lambda: FlowDialog(steps, self.res["input"]))
+        self.assertEqual(dlg.final_text(), PANGRAM)
+        dlg.deleteLater()
+        _env.pump()
+
+
 if __name__ == "__main__":
     unittest.main()

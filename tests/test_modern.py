@@ -735,5 +735,34 @@ class RSATest(unittest.TestCase):
         self.assertIn("farklı", d)
 
 
+
+class FieldConditionTest(unittest.TestCase):
+    """UX planı Aşama 5: blok şifre alanlarının etkinlik koşulları yalnız arayüz ipucudur."""
+
+    def test_iv_and_padding_conditions(self):
+        from core.operation import is_active
+        for cls in BLOCK_OPS:
+            op = cls()
+            prm = {p.name: p for p in op.params()}
+            for mode in op._modes:
+                with self.subTest(op=op.name, mode=mode):
+                    v = dict(defaults(op), mode=mode)
+                    self.assertIs(is_active(prm["iv"], v), mode != "ECB")
+                    self.assertIs(is_active(prm["iv_fmt"], v), mode != "ECB")
+                    self.assertIs(is_active(prm["padding"], v), mode in ("ECB", "CBC"))
+                    self.assertIs(is_active(prm["strict_pad"], v), mode in ("ECB", "CBC"))
+
+    def test_openssl_fields_are_unconditional(self):
+        self.assertTrue(all(p.active_if is None for p in OpenSSLAESOp().params()))
+
+    def test_run_unchanged_by_conditions(self):
+        # gizli alanın değeri run()'a yine gider: ECB'de IV yok sayılır, CTR'de dolgu etkisizdir
+        op = AESOp()
+        base = dict(defaults(op), key=NIST_KEY, key_fmt="Hex", in_fmt="Hex", out_fmt="Hex")
+        ecb = dict(base, mode="ECB", padding=False)
+        self.assertEqual(op.run(NIST_PT, dict(ecb, iv="zz")), op.run(NIST_PT, dict(ecb, iv=NIST_IV)))
+        ctr = dict(base, mode="CTR", iv=NIST_IV)
+        self.assertEqual(op.run(NIST_PT, dict(ctr, padding=True)), op.run(NIST_PT, dict(ctr, padding=False)))
+
 if __name__ == "__main__":
     unittest.main()

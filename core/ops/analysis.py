@@ -546,6 +546,150 @@ def _short(t):
     return t.replace("\n", "⏎")
 
 
+# --------------------------------------------------------------------------- #
+# Adım kaydı: aday adımının (algoritma, parametre, sonuç) üçlüsüne isteğe bağlı dördüncü öğe
+# {"op": kayıt defterindeki araç adı, "values": o aracı AYNI sonuca götüren TAM parametre
+# sözlüğü}. Doğruluk: registry.get(op).run(önceki_metin, values) == sonuç (ilk adımın önceki
+# metni sonuç sözlüğündeki "input"). Üretilemeyen adım üçlü kalır; tüketiciler adımı
+# `algo, params, res, *rest = step` biçiminde açar. Bir arama içinde aynı araç + aynı
+# parametreli adımlar AYNI kayıt sözlüğünü paylaşır (bellek): kayıt salt-okunurdur.
+# --------------------------------------------------------------------------- #
+#: Dördüncü öğe varsayılan olarak üretilsin mi? Kapalıyken adımlar eski üçlü biçimindedir
+#: (adımı üçlü açan tüketiciler bozulmasın). Çağrı başına: unified_brute(specs=…),
+#: Otomatik analizde p["specs"].
+STEP_SPECS = False
+
+_DEFAULTS = {}      # araç adı → params() varsayılanları + eski davranış değerleri
+
+
+def _op_values(op, kw):
+    """Aracın TAM parametre sözlüğü: varsayılanlar + `legacy_defaults` (kayıtta olmayan
+    parametrenin eski davranışı; run() eksik anahtarda onu kullanır) + verilenler."""
+    base = _DEFAULTS.get(op.name)
+    if base is None:
+        base = {prm.name: prm.default for prm in op.params()}
+        base.update(getattr(op, "legacy_defaults", None) or {})
+        _DEFAULTS[op.name] = base
+    vals = dict(base)
+    vals.update(kw)
+    return vals
+
+
+def _spec_record(op, kw, cache=None):
+    """Adımın kayıt sözlüğü {"op", "values"}. `cache` (arama başına bir sözlük) verilirse aynı
+    araç + aynı parametreler için AYNI sözlük döner: yüz binlerce düğümlü aramada adım başına
+    TAM parametre sözlüğü kopyası tutulmaz (bellek). Kayıt bu yüzden salt-okunurdur; tüketici
+    değiştirecekse (ör. reçete düğümüne alırken) `dict(rec["values"])` ile kopyalamalı."""
+    k = None
+    if cache is not None:
+        try:
+            k = (op.name, tuple(kw.items()))
+            hit = cache.get(k)
+        except TypeError:           # hash'lenemeyen parametre değeri: paylaşımsız
+            k = hit = None
+        if hit is not None:
+            return hit
+    rec = {"op": op.name, "values": _op_values(op, kw)}
+    if k is not None:
+        cache[k] = rec
+    return rec
+
+
+class _Pending:
+    """Doğrulanmamış adım kaydı: aday listesi kesinleşince bir kez çalıştırılıp denetlenir."""
+    __slots__ = ("op", "rec", "src")
+
+    def __init__(self, op, rec, src):
+        self.op, self.rec, self.src = op, rec, src
+
+
+def _make_step(name, params, out, spec, src, cache=None):
+    """Adım demeti. spec = (araç, verilen parametreler, kesin mi) ya da None (üçlü kalır).
+
+    Kesin kayıt (araç aynı parametrelerle zaten çalıştırıldı) doğrudan kayıt sözlüğü olur;
+    ötekiler `_resolve_specs` ile doğrulanır. cache: bkz. `_spec_record`."""
+    if spec is None:
+        return (name, params, out)
+    op, kw, exact = spec
+    rec = _spec_record(op, kw, cache)
+    if exact:
+        return (name, params, out, rec)
+    return (name, params, out, _Pending(op, rec, src))
+
+
+def _resolve_specs(ranked):
+    """Aday listelerindeki doğrulanmamış kayıtları çözer: araç kayıtlı sonucu birebir veriyorsa
+    kayıt sözlüğü, vermiyorsa adım üçlü kalır. Ortak adımlar (zincir önekleri) bir kez denetlenir."""
+    # id(eski adım) → yeni adım; eski adımları `ranked` canlı tutar (id yeniden kullanılmaz)
+    memo = {}
+
+    def fix(step):
+        if len(step) < 4 or not isinstance(step[3], _Pending):
+            return step
+        new = memo.get(id(step))
+        if new is None:
+            pend = step[3]
+            try:
+                ok = pend.op.run(pend.src, pend.rec["values"]) == step[2]
+            except Exception:
+                ok = False
+            new = (step[0], step[1], step[2], pend.rec) if ok else tuple(step[:3])
+            memo[id(step)] = new
+        return new
+
+    return [(sc, [fix(st) for st in steps]) for sc, steps in ranked]
+
+
+_DECODER_OPS = None
+
+
+def _decoder_ops():
+    """Çözücü işlevi (kaydırmalılarda adı) → (araç, sabit parametreler)."""
+    global _DECODER_OPS
+    if _DECODER_OPS is None:
+        from .encoding import (Base64Op, Base32Op, Base16Op, Ascii85Op, Base58Op, BinaryOp,
+                               OctalOp, DecimalOp, ROT13Op, URLOp)
+        from .classical import AtbashOp, CaesarOp
+        D = {"direction": "Decode"}
+        a85 = Ascii85Op()
+        _DECODER_OPS = {
+            _dec_b64: (Base64Op(), dict(D, urlsafe=False)),
+            _dec_b64url: (Base64Op(), dict(D, urlsafe=True)),
+            _dec_b32: (Base32Op(), D),
+            _dec_hex: (Base16Op(), dict(D, delim="")),
+            _dec_b58: (Base58Op(), D),
+            _dec_a85: (a85, dict(D, variant="ASCII85")),
+            _dec_b85: (a85, dict(D, variant="Base85 (b85)")),
+            _dec_b45: (Base45Op(), D),
+            _bin_decode: (BinaryOp(), dict(D, delim=" ")),
+            _oct_decode: (OctalOp(), dict(D, delim=" ")),
+            _dec_decode: (DecimalOp(), dict(D, delim=" ")),
+            _dec_morse: (MorseOp(), D),
+            _dec_a1z26: (A1Z26Op(), dict(D, delim=" ")),
+            _dec_letter_bigint: (LetterBigIntOp(), {"alphabet": "oabcdefghi", "endian": "big",
+                                                    "byte_fmt": "UTF-8"}),
+            _dec_ab_binary: (ABBinaryOp(), {"direction": "Decode (a/b→metin)", "zero": "a",
+                                            "one": "b", "bits": 8, "ignore_case": True}),
+            "ROT13": (ROT13Op(), {}),
+            "Atbash": (AtbashOp(), {}),
+            _CAESAR_NAME: (CaesarOp(), D),
+            "URL kodlama": (URLOp(), dict(D, plus=False)),
+        }
+    return _DECODER_OPS
+
+
+def _decoder_spec(name, fn, src, out):
+    """Bir çözücü adımının (doğrulanacak) kaydı: (araç, parametreler, False) ya da None."""
+    ops = _decoder_ops()
+    hit = ops.get(name) if (name in _SHIFTS or fn is None) else ops.get(fn)
+    if hit is None:
+        return None
+    op, kw = hit
+    if name == _CAESAR_NAME:
+        kw = dict(kw, shift=_caesar_shift_of(src, out))
+    return (op, kw, False)
+
+
 class AutoAnalyzeOp(Operation):
     name = "★ Otomatik analiz (Magic)"
     category = "Analiz"
@@ -607,7 +751,9 @@ class AutoAnalyzeOp(Operation):
             hint = "monoalfabetik/düz metin" if ic > 0.06 else "polialfabetik/rastgele"
             profile.append(f"Index of Coincidence: {ic:.4f} → {hint}")
 
-        best = {}   # metin -> (steps, skor) ; steps = [(algo, parametre, sonuç), ...]
+        best = {}   # metin -> (steps, skor) ; steps = [(algo, parametre, sonuç[, kayıt]), ...]
+        specs = STEP_SPECS if p.get("specs") is None else bool(p.get("specs"))
+        spec_cache = {}     # (araç, parametreler) → ortak kayıt sözlüğü (bkz. _spec_record)
         base_en = _english_score(s)
 
         def record(steps, text, is_shift=False):
@@ -667,7 +813,8 @@ class AutoAnalyzeOp(Operation):
                     if t2 is None or t2 in seen:
                         continue
                     is_shift = name in _SHIFTS
-                    nsteps = steps + [(name, params, t2)]
+                    spec = _decoder_spec(name, fn, text, t2) if specs else None
+                    nsteps = steps + [_make_step(name, params, t2, spec, text, spec_cache)]
                     record(nsteps, t2, is_shift=is_shift)
                     if is_shift and _level > 0:
                         continue        # uç adım: genişletilmez (seen'e de girmez)
@@ -681,13 +828,16 @@ class AutoAnalyzeOp(Operation):
         if "%" in s:
             t = _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace"))
             if t and t not in seen:
-                record([("URL kodlama", "—", t)], t)
+                spec = _decoder_spec("URL kodlama", None, s, t) if specs else None
+                record([_make_step("URL kodlama", "—", t, spec, s, spec_cache)], t)
         if truncated:
             profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm); derinlik tam taranamadı — "
                            f"süreyi/derinliği artırabilirsiniz.")
 
         ranked = sorted([(sc, steps) for _txt, (steps, sc) in best.items()],
                         key=lambda x: (-x[0], len(x[1])))
+        if specs:
+            ranked = _resolve_specs(ranked)
         note = (f"Girdi zaten anlamlı metin görünüyor (okunabilirlik %{base_en*100:.0f})."
                 if base_en >= 0.5 else "")
         # "brute" ve "top" eski tüketiciler için sabit durur: Magic anahtarlı/parametrik
@@ -709,7 +859,7 @@ class AutoAnalyzeOp(Operation):
             for score, steps in st["ranked"]:
                 final = steps[-1][2]
                 out.append(f"[{score*100:5.1f}%] {_short(final)}")
-                for i, (algo, params, res) in enumerate(steps, 1):
+                for i, (algo, params, res, *_rest) in enumerate(steps, 1):
                     pstr = f" [{params}]" if params and params != "—" else ""
                     out.append(f"      {i}. {algo}{pstr} → {_short(res)}")
         if st.get("sweep"):
@@ -806,7 +956,7 @@ def _divisors(n):
 
 
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
-                  emit=None, should_stop=None, enabled=None):
+                  emit=None, should_stop=None, enabled=None, specs=None):
     """Gerçek genişlik-önce brute-force.
 
     Her turda girdinin TÜM algoritmalardan (kodlama çözücüleri + her anahtarla
@@ -823,6 +973,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     0.5 · (okunurluk − adım cezası) → az adımlı çıktılar başta); `other_truncated` = `other`
     üst sınıra takıldı;
     `stop_reason` = "done" | "user" | "nodes" | "time".
+    `specs` (None = STEP_SPECS): adımlara dördüncü öğe olarak araç kaydı eklenir (bkz. _make_step).
     """
     import time as _time
     from .classical import (VigenereOp, BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
@@ -836,6 +987,8 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
 
     s = (s or "").strip()
     EN = enabled if isinstance(enabled, dict) else {}
+    specs = STEP_SPECS if specs is None else bool(specs)
+    spec_cache = {}     # (araç, parametreler) → ortak kayıt sözlüğü (bkz. _spec_record)
 
     def on(k):
         return EN.get(k, True)
@@ -847,6 +1000,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     from .classical import StraddlingCheckerboardOp
     from .transform import SpiralOp
     vig, bea, aut, gro = VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp()
+    aes = AESOp() if AESOp is not None else None
     bif, pla, fsq = BifidOp(), PlayfairOp(), FourSquareOp()
     col, adf, sub, xor = ColumnarOp(), ADFGVXOp(), SubstitutionOp(), XOROp()
     scb, spi = StraddlingCheckerboardOp(), SpiralOp()
@@ -879,7 +1033,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     def spiral_results(text):
         """Spiral çözme: iki yön × (≈karekök + tam dikdörtgen veren) sütun sayıları.
 
-        Üreteçtir: (ad, parametre, sonuç) üçlülerini tek tek verir; uzun metinde her
+        Üreteçtir: (ad, parametre, sonuç, kayıt) dörtlülerini tek tek verir; uzun metinde her
         denemeden önce durdurma yoklanır.
         """
         n = len(text)
@@ -892,12 +1046,13 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             for c in cols:
                 if poll is not None and poll():
                     return
+                kw = {"direction": "Decode", "spin": spin, "cols": c, "pad": ""}
                 try:
-                    r = spi.run(text, {"direction": "Decode", "spin": spin, "cols": c, "pad": ""})
+                    r = spi.run(text, kw)
                 except Exception:
                     continue
                 if r and r != text:
-                    yield "Spiral kodlama", f"yön={spin}, sütun={c}", r
+                    yield "Spiral kodlama", f"yön={spin}, sütun={c}", r, (spi, kw, True)
 
     def _caesar_dec(t):
         # örnekleme yok: kaydırma tüm metin skorlanarak seçilir (durdurma kaydırmalar arasında)
@@ -925,11 +1080,13 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     def keyed_results(text, key, forms=(), poll=None):
         """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler.
 
+        (ad, parametre metni, sonuç, kayıt) dörtlüleri; kayıt = (araç, parametreler, kesin mi)
+        ya da None. Anahtar parametre metninde TAM yazılır (kısaltma yok).
         forms: metnin bayt yorumları (_byte_forms). poll: uzun metinde şifreler ARASINDA
         yoklanan durdurma işlevi; durdurma istenirse o ana kadarki sonuçlar döner.
         """
         out = []
-        ks = key if len(key) <= 16 else key[:16] + "…"
+        ks = key
         if on("classical") and _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
             for nm, op, kw in (
                 ("Vigenère", vig, {"direction": "Decode", "key": key}),
@@ -944,27 +1101,32 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 if poll is not None and poll():
                     return out
                 try:
-                    out.append((nm, f"anahtar={ks}" if "key1" not in kw else f"anahtar×2={ks}", op.run(text, kw)))
+                    out.append((nm, f"anahtar={ks}" if "key1" not in kw else f"anahtar×2={ks}",
+                                op.run(text, kw), (op, kw, True)))
                 except Exception:
                     pass
             if key.isdigit():
+                kw = {"direction": "Decode", "key": key}
                 try:
-                    out.append(("Gronsfeld", f"anahtar={ks}", gro.run(text, {"direction": "Decode", "key": key})))
+                    out.append(("Gronsfeld", f"anahtar={ks}", gro.run(text, kw), (gro, kw, True)))
                 except Exception:
                     pass
             if len(set(only_alpha(key).upper())) == 26:
+                kw = {"direction": "Decode", "key": key}
                 try:
-                    out.append(("Basit yerine koyma", f"anahtar={ks}", sub.run(text, {"direction": "Decode", "key": key})))
+                    out.append(("Basit yerine koyma", f"anahtar={ks}", sub.run(text, kw), (sub, kw, True)))
                 except Exception:
                     pass
         # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
         ndig = sum(c.isdigit() for c in text)
         if on("straddling") and ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
             for b1, b2 in ((2, 6), (0, 9), (3, 7)):
+                kw = {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2}
                 try:
-                    r = scb.run(text, {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2})
+                    r = scb.run(text, kw)
                     if r:
-                        out.append(("Straddling checkerboard", f"anahtar={ks}, boş={b1}{b2}", r))
+                        out.append(("Straddling checkerboard", f"anahtar={ks}, boş={b1}{b2}", r,
+                                    (scb, kw, True)))
                 except Exception:
                     pass
         if poll is not None and poll():
@@ -976,9 +1138,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                         (f"md5({ks}) [hex]", digs["md5"], "Hex"),
                         (f"sha256({ks}) [hex]", digs["sha256"], "Hex"))
             for klabel, kval, kfmt in xor_keys:
+                kw = {"key": kval, "key_fmt": kfmt, "in_fmt": "UTF-8", "out_fmt": "UTF-8"}
                 try:
-                    out.append(("XOR (anahtarlı)", f"anahtar={klabel}",
-                                xor.run(text, {"key": kval, "key_fmt": kfmt, "in_fmt": "UTF-8", "out_fmt": "UTF-8"})))
+                    out.append(("XOR (anahtarlı)", f"anahtar={klabel}", xor.run(text, kw), (xor, kw, True)))
                 except Exception:
                     pass
             # Girdinin BAYT yorumu (Hex/Base64): XOR şifreli veri ikilidir; kodlama çözücüsünün
@@ -987,9 +1149,12 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 for klabel, kval, kfmt in xor_keys:
                     if poll is not None and poll():
                         return out
+                    kw = {"key": kval, "key_fmt": kfmt, "in_fmt": infmt, "out_fmt": "UTF-8"}
                     try:
+                        # araç temizlenmiş gövdeyle çalıştı: aynı ayarlarla önceki metne uygulanınca
+                        # aynı sonucu verdiği ayrıca doğrulanır
                         out.append(("XOR (anahtarlı)", f"anahtar={klabel}, {infmt} girdi",
-                                    xor.run(body, {"key": kval, "key_fmt": kfmt, "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                                    xor.run(body, kw), (xor, kw, False)))
                     except Exception:
                         pass
         if on("aes") and _HAVE:
@@ -1004,11 +1169,12 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     if poll is not None and poll():
                         return out
                     for infmt in ("Base64", "Hex"):
+                        kw = {"direction": "Decrypt", "key": kval, "key_fmt": kfmt, "mode": mode,
+                              "iv": "0" * 32, "iv_fmt": "Hex", "padding": True,
+                              "in_fmt": infmt, "out_fmt": "UTF-8"}
                         try:
                             out.append(("AES", f"mod={mode}, anahtar={klabel}, {infmt}, IV=0",
-                                        AESOp().run(text, {"direction": "Decrypt", "key": kval, "key_fmt": kfmt,
-                                            "mode": mode, "iv": "0" * 32, "iv_fmt": "Hex", "padding": True,
-                                            "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                                        aes.run(text, kw), (aes, kw, True)))
                         except Exception:
                             pass
                     # CBC'de IV = şifreli metnin ilk 16 baytı (yaygın zarf biçimi)
@@ -1016,9 +1182,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                         for infmt in ("Base64", "Hex"):
                             try:
                                 raw = _bytes_from(text, infmt)
-                                if len(raw) > 16:
+                                if len(raw) > 16:      # tek araç adımıyla ifade edilemez: kayıt yok
                                     out.append(("AES", f"mod=CBC, anahtar={klabel}, {infmt}, IV=ön16",
-                                                _aes_cbc_iv_prefixed(kval, kfmt, raw)))
+                                                _aes_cbc_iv_prefixed(kval, kfmt, raw), None))
                             except Exception:
                                 pass
         # OpenSSL enc uyumlu AES-256-CBC (Salted__ + EVP_BytesToKey) —
@@ -1028,11 +1194,11 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                 for infmt in ("Base64", "Hex"):
                     if poll is not None and poll():
                         return out
+                    kw = {"direction": "Decrypt", "password": pw, "cipher": "aes-256-cbc",
+                          "md": "sha256", "in_fmt": infmt, "out_fmt": "UTF-8"}
                     try:
                         out.append(("OpenSSL AES (enc -pass)", f"parola={pw_label}, {infmt}",
-                                    osl.run(text, {"direction": "Decrypt", "password": pw,
-                                        "cipher": "aes-256-cbc", "md": "sha256",
-                                        "in_fmt": infmt, "out_fmt": "UTF-8"})))
+                                    osl.run(text, kw), (osl, kw, True)))
                     except Exception:
                         pass
         return out
@@ -1088,11 +1254,13 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     spiral_on = on("spiral")
     nxt, level_new, last = [], [], False
 
-    def visit(steps, name, params, out, is_shift=False):
+    def visit(steps, name, params, out, is_shift=False, spec=None):
         """Yeni bir çıktıyı sonuçlara kaydeder; son tur değilse sonraki turun girdisi ve
-        anahtar adayı yapar."""
+        anahtar adayı yapar. spec: adımın araç kaydı (bkz. _make_step; specs kapalıyken yok sayılır)."""
         if not out:
             return
+        if not specs:
+            spec = None
         if out in seen:
             # Önce kaydırmayla üretilmiş metin şimdi başka bir yoldan da çıktı → tam genişlet.
             # Kısıtlı kaydı yine de kendi turunda işlenir (atlanmaz): atlanırsa zincir bir tur
@@ -1100,13 +1268,16 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             if out in limited and not is_shift:
                 limited.discard(out)
                 if not last:
-                    nxt.append((steps + [(name, params, out)], out, False))
+                    src = steps[-1][2] if steps else s
+                    step = _make_step(name, params, out, spec, src, spec_cache)
+                    nxt.append((steps + [step], out, False))
             return
         pr = _printable_ratio(out)
         if pr < 0.6:
             return
         seen.add(out)
-        nsteps = steps + [(name, params, out)]
+        src = steps[-1][2] if steps else s
+        nsteps = steps + [_make_step(name, params, out, spec, src, spec_cache)]
         record(nsteps, out, pr)
         if last:
             return      # son tur: bir daha genişletilmeyecek / anahtar olmayacak → biriktirme
@@ -1141,17 +1312,18 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     label = _labeled(name, params)
                     sweep.append((label, t2))
                     _e(f"   · {label}: {_pv70(t2)}")
-                visit(steps, name, params, t2, is_shift)
+                visit(steps, name, params, t2, is_shift,
+                      _decoder_spec(name, fn, text, t2) if (specs and t2) else None)
             if stop_reason != "done":
                 break
             # spiral — iki yön, birden çok sütun sayısı
             if spiral_on and not halted():
-                for nm, params, r in spiral_results(text):
+                for nm, params, r, spec in spiral_results(text):
                     nodes += 1
                     if level == 0 and root:
                         sweep.append((f"{nm} [{params}]", r))
                         _e(f"   · {nm} [{params}]: {_pv70(r)}")
-                    visit(steps, nm, params, r)
+                    visit(steps, nm, params, r, spec=spec)
             if stop_reason != "done":
                 break
             if after_shift:
@@ -1164,14 +1336,14 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     break
                 if key == text:   # dejenere: Vigenère(T, key=T)=AAAA vb. — atla
                     continue
-                for nm, params, r in keyed_results(text, key, forms, poll):
+                for nm, params, r, spec in keyed_results(text, key, forms, poll):
                     if poll is not None and poll():
                         break       # uzun metin: sonuçların skorlanması arasında da yokla
                     nodes += 1
                     if level == 0 and root:
                         sweep.append((f"{nm} [{params}]", r))
                         _e(f"   · {nm} [{params}]: {_pv70(r)}")
-                    visit(steps, nm, params, r)
+                    visit(steps, nm, params, r, spec=spec)
             if stop_reason != "done":
                 break
         # Bu turun çıktıları → sonraki turda anahtar adayı (son turda biriktirilmez)
@@ -1198,6 +1370,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
 
     ranked = ranking(best)
     other_ranked = ranking(other)
+    if specs:
+        ranked = _resolve_specs(ranked)
+        other_ranked = _resolve_specs(other_ranked)
     stop_note = {"user": " · kullanıcı durdurdu", "nodes": " · düğüm sınırı",
                  "time": " · süre bütçesi doldu"}.get(stop_reason, "")
     profile = [f"Uzunluk: {len(s)} karakter",

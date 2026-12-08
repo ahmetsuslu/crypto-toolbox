@@ -42,7 +42,8 @@ class ParamPanelTest(unittest.TestCase):
             changed = [k for k, v in pp.values().items() if v != before[k]]
             name = self.ParamPanel.key_field(op)
             self.assertEqual(changed, [name] if name else [], op.name)
-            self.assertEqual(pp.has_key(), any(k in before for k in self.ParamPanel._KEYISH), op.name)
+            # Anahtar alanı yalnız ada göre değil 'role == "key"' ile de belirlenir (UX planı Aşama 3)
+            self.assertEqual(pp.has_key(), name is not None, op.name)
 
     def test_set_values_roundtrip(self):
         pp = self.ParamPanel()

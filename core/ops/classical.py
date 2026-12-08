@@ -615,7 +615,8 @@ class FourSquareOp(Operation):
 
     def params(self):
         return [DIR,
-                Param("key1", "Anahtar 1 (sağ-üst)", "text", default="EXAMPLE"),
+                # genel anahtar Anahtar 1'e yazılır; Anahtar 2 elle girilir
+                Param("key1", "Anahtar 1 (sağ-üst)", "text", default="EXAMPLE", role="key"),
                 Param("key2", "Anahtar 2 (sol-alt)", "text", default="KEYWORD")]
 
     def run(self, data, p):
