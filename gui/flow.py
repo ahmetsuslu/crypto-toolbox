@@ -34,6 +34,8 @@ class FlowDialog(QDialog):
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.final_text()))
         copyall.clicked.connect(lambda: QApplication.clipboard().setText(self.view.toPlainText()))
         close.clicked.connect(self.accept)
+        for b in (copy, copyall, close):
+            b.setAutoDefault(False)     # Enter hiçbir düğmeyi kendiliğinden tetiklemez
         btns.addStretch()
         btns.addWidget(copy)
         btns.addWidget(copyall)

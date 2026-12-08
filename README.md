@@ -29,7 +29,7 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   geçirir; her dal (ara sonuç iyi görünmese bile) bir sonraki katmanda genişletilir.
   Zincir derinliği 1–20 (varsayılan 3); arama zaman bütçelidir. Kaydırmalı şifreler
   (ROT13/Atbash/Caesar) ilk katmanda ve zincirin son adımı olarak denenir. Sonuçlar
-  okunabilirliğe göre sıralanır; bir adaya tıklayınca **Çözüm akışı** penceresi adım adım
+  okunabilirliğe göre sıralanır; bir adayın puanına ya da satır sonundaki «akış ›» işaretine tıklayınca **Çözüm akışı** penceresi adım adım
   açılır. **Anahtarlı şifreler Magic'te denenmez** — onlar Tam Brute-Force'tadır.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
@@ -105,7 +105,7 @@ ve kapalı güncelleme denetimi kullanır; gerçek ayarlarınıza ve panonuza do
 
 ## Kullanım
 
-1. Soldaki ağaçtan (ya da arama kutusundan) bir araç seçin.
+1. Soldaki ağaçtan (ya da arama kutusundan) bir araç seçin. Üstteki araç çubuğunda Çalıştır (Ctrl+Enter), Canlı, genel anahtar, Tam Brute-Force ve Pano durur; **Görünüm** menüsünden Pano (F9) gizlenir, araç listesi (F7) daraltılır, yerleşim sıfırlanır.
 2. Üstteki **Girdi** kutusuna metni yazın.
 3. Ortadaki **Parametreler** paneli o araca özel alanları gösterir.
 4. **▶ Çalıştır** (veya Ctrl+Enter) ile sonucu **Çıktı** kutusunda görün.
@@ -162,7 +162,7 @@ saklar. Anahtar/parola alanları maskelenmez ve kalıcılıktan hariç tutulmaz;
 | Ne | Nerede |
 |---|---|
 | Pencere/bölme durumu, Canlı ve genel anahtar kutusu, **genel anahtar metni**, son araç ve **son aracın parametreleri** (anahtar/parola dahil), seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
-| Pano maddeleri ve notları | `%USERPROFILE%\.crypto_toolbox\pinboard.json` (bozuk dosya bulunursa aynı klasörde `pinboard.json.bak` / zaman damgalı `.bak` yedeği bırakılır) |
+| Pano maddeleri ve notları | `%USERPROFILE%\.crypto_toolbox\pinboard.json` (bozuk dosya bulunursa aynı klasörde `pinboard.json.bak` / zaman damgalı `.bak` yedeği bırakılır; "Panoyu boşalt…" da silmeden önce aynı yedeği alır) |
 | Beklenmeyen hata dökümleri (girdi/anahtar parçaları içerebilir) | `%USERPROFILE%\.crypto_toolbox\error.log` (1 MB'ı aşınca `error.log.old`) |
 
 Girdi, çıktı ve reçete kaynağı metni 500 000 karakteri aşarsa kaydedilmez.

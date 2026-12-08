@@ -16,12 +16,12 @@ class RichOutputTest(unittest.TestCase):
         _env.qapp()
         from gui.rich_output import RichOutput
         self.ro = RichOutput()
-        # tek tıkın akışı çift tıklama süresi dolunca yayılır: testler beklemesin
         self.addCleanup(QApplication.setDoubleClickInterval, QApplication.doubleClickInterval())
         QApplication.setDoubleClickInterval(60)
 
     def _settle(self):
-        """Bekleyen tek tıkın (çift tıklama süresi dolunca) işlenmesini bekler."""
+        """Olay döngüsünü çift tıklama süresinden uzun çalıştırır: GECİKMELİ bir akış yayımı
+        olmadığını göstermek için (akış, puana / "akış ›"ya tıkın bırakışında HEMEN yayılır)."""
         _env.pump(QApplication.doubleClickInterval() + 150)
 
     def _first_char_format(self):
@@ -100,7 +100,18 @@ class RichOutputTest(unittest.TestCase):
         _env.pump(20)
         self.got = []
         self.ro.flow_requested.connect(lambda steps, _inp: self.got.append(steps))
-        return self.ro._tips[0][:2]     # sonuç belirtecinin [başlangıç, bitiş) aralığı
+        return self._result_range()     # sonuç belirtecinin [başlangıç, bitiş) aralığı
+
+    def _result_range(self, n=0):
+        """n. sonuç belirtecinin (ipucu "Algoritma: …") [başlangıç, bitiş) aralığı."""
+        return [r[:2] for r in self.ro._tips if r[2].startswith("Algoritma")][n]
+
+    def _click_target(self, label, n=0):
+        """n. adayın puanının ("[") ya da "akış ›" belirtecinin üstünde bir nokta."""
+        text = self.ro.toPlainText()
+        a = [a for a, b, _s in self.ro._clicks if text[a:b].startswith(label)][n]
+        x0, x1, y = self._char_box(a + 1)
+        return QPoint((x0 + x1) // 2, y)
 
     def _char_box(self, idx):
         """idx. karakterin görünümdeki (sol x, sağ x, orta y) konumu."""
@@ -122,15 +133,15 @@ class RichOutputTest(unittest.TestCase):
 
     def test_only_plain_left_click_opens_flow(self):
         a, b = self._show_magic()
-        x0, x1, y = self._char_box(a + 2)
-        pt = QPoint((x0 + x1) // 2, y)
+        _x0, _x1, y = self._char_box(a + 2)
+        pt = self._click_target("[")                    # UX planı Aşama 1: tıklanabilir olan puan
         self._click(pt, Qt.RightButton)
         self._settle()
         self.assertEqual(len(self.got), 0, "sağ tık akış penceresi açmamalı")
         self._click(pt, Qt.MiddleButton)
         self._settle()
         self.assertEqual(len(self.got), 0, "orta tık akış penceresi açmamalı")
-        # sürükleyerek metin seçme
+        # sürükleyerek metin seçme (puandan sonuç metnine)
         far = QPoint(self._char_box(b - 3)[0], y)
         self._mouse(QEvent.MouseButtonPress, pt, Qt.LeftButton, Qt.LeftButton)
         self.assertEqual(len(self.got), 0, "akış basışta değil bırakışta açılmalı")
@@ -143,11 +154,17 @@ class RichOutputTest(unittest.TestCase):
         self._click(QPoint(self.ro.viewport().width() - 6, y))
         self._settle()
         self.assertEqual(len(self.got), 0, "satır sonundan sonraki boşluk tıklanabilir olmamalı")
-        # düz sol tık
-        self._click(pt)
+        # sonuç metnine düz sol tık: seçilebilir düz metindir, akış açmaz
+        x0, x1, _y = self._char_box(a + 2)
+        self._click(QPoint((x0 + x1) // 2, y))
         self._settle()
+        self.assertEqual(len(self.got), 0, "sonuç metni tıklanınca akış açılmamalı")
+        # puana düz sol tık: bırakışta HEMEN açılır
+        self._click(pt)
         self.assertEqual(len(self.got), 1)
         self.assertEqual(self.got[0][-1][2], "hello world this is a test")
+        self._settle()
+        self.assertEqual(len(self.got), 1, "tek tık akışı tam bir kez açmalı")
 
     def test_double_click_selects_a_word_without_opening_flow(self):
         a, _b = self._show_magic()
@@ -156,35 +173,28 @@ class RichOutputTest(unittest.TestCase):
         # gerçek çift tıklamanın olay dizisi: bas, bırak, çift-tık, bırak
         self._mouse(QEvent.MouseButtonPress, pt, Qt.LeftButton, Qt.LeftButton)
         self._mouse(QEvent.MouseButtonRelease, pt, Qt.LeftButton, Qt.NoButton)
-        self.assertEqual(len(self.got), 0, "ilk bırakışta akış HEMEN açılmamalı (çift tıklama olabilir)")
+        self.assertEqual(len(self.got), 0, "sonuç metnine tık akış açmamalı")
         self._mouse(QEvent.MouseButtonDblClick, pt, Qt.LeftButton, Qt.LeftButton)
         self._mouse(QEvent.MouseButtonRelease, pt, Qt.LeftButton, Qt.NoButton)
         self._settle()
         self.assertEqual(self.ro.textCursor().selectedText(), "hello")
         self.assertEqual(len(self.got), 0, "çift tıklama (kelime seçme) akış penceresi açmamalı")
-        # sonraki düz tık yine açar (seçim basışta kalkar)
+        # puana düz tık yine açar (seçim basışta kalkar)
         self._settle()
-        self._click(pt)
-        self._settle()
+        self._click(self._click_target("["))
         self.assertEqual(len(self.got), 1)
 
-    def test_single_click_opens_flow_once_after_double_click_interval(self):
-        a, _b = self._show_magic()
-        x0, x1, y = self._char_box(a + 2)
+    def test_click_on_score_or_flow_mark_opens_flow_at_once(self):
+        # UX planı Aşama 1: tıklama hedefi seçilebilir metinle çakışmaz → çift tıklama gecikmesi yok
+        self._show_magic()
         QApplication.setDoubleClickInterval(250)
-        self._click(QPoint((x0 + x1) // 2, y))
-        self.assertEqual(len(self.got), 0)
-        self.assertTrue(self.ro._flow_timer.isActive())
-        self.assertLessEqual(self.ro._flow_timer.interval(), 250, "bekleme çift tıklama süresini aşmamalı")
+        self.assertFalse(hasattr(self.ro, "_flow_timer"), "gecikme düzeneği kaldırıldı")
+        self._click(self._click_target("["))
+        self.assertEqual(len(self.got), 1, "bırakışta, zamanlayıcı beklemeden açılmalı")
+        self._click(self._click_target("akış ›"))
+        self.assertEqual(len(self.got), 2)
         self._settle()
-        self._settle()
-        self.assertEqual(len(self.got), 1, "tek tık akışı tam bir kez açmalı")
-        # tıktan hemen sonra görünüm gizlenirse (pencere kapandı) bekleyen akış açılmaz
-        self._click(QPoint((x0 + x1) // 2, y))
-        self.ro.hide()
-        self._settle()
-        self._settle()
-        self.assertEqual(len(self.got), 1)
+        self.assertEqual(len(self.got), 2, "her tık tam bir kez açmalı")
 
     def test_hit_test_does_not_shift_by_half_a_character(self):
         a, b = self._show_magic()
@@ -205,7 +215,7 @@ class RichOutputTest(unittest.TestCase):
         self.ro.show()
         self.ro.set_brute_results({"ranked": [(0.9, [("ROT13", "", long)])]})
         _env.pump(20)
-        a, b, _tip = self.ro._tips[0]
+        a, b = self._result_range()
         ys = sorted({self._char_box(i)[2] for i in range(a, b - 1)})
         self.assertGreater(len(ys), 1, "senaryo: belirteç birden çok görsel satıra sarılmalı")
         # ilk görsel satırın SON karakteri: sağ yarısı da o karaktere ait olmalı
@@ -214,9 +224,10 @@ class RichOutputTest(unittest.TestCase):
         w = x0 - self._char_box(last - 1)[0]
         self.assertEqual(self.ro._index_at(QPoint(int(x0 + w * 0.8), y)), last)
         self.assertEqual(self.ro._index_at(QPoint(int(x0 + w * 0.2), y)), last)
-        # her satırdan bir tık aynı adayı bulmalı
+        # her satırdan bir isabet aynı sonuç belirtecini bulmalı
         for yy in ys[:3]:
-            self.assertIsNotNone(self.ro._find(self.ro._clicks, self.ro._index_at(QPoint(60, yy))))
+            tip = self.ro._find(self.ro._tips, self.ro._index_at(QPoint(60, yy)))
+            self.assertEqual(tip, "Algoritma: ROT13")
 
     def test_newline_is_not_clickable(self):
         self._show_magic()
@@ -234,7 +245,11 @@ class RichOutputTest(unittest.TestCase):
         return res
 
     def _candidate_lines(self):
-        return [ln for ln in self.ro.toPlainText().split("\n") if ln.startswith("  [")]
+        """Görünümdeki aday satırları, satır sonundaki "akış ›" belirteci ayıklanmış olarak."""
+        from gui.rich_output import FLOW_MARK
+        tail = "   " + FLOW_MARK
+        return [ln[:-len(tail)] if ln.endswith(tail) else ln
+                for ln in self.ro.toPlainText().split("\n") if ln.startswith("  [")]
 
     def test_other_readable_outputs_are_listed_and_filterable(self):
         res = self._res([(0.9, [("ROT13", "", "hello world text")])],
@@ -517,7 +532,7 @@ class RichOutputTest(unittest.TestCase):
             self.assertEqual(self._first_shown(), 0, f"ilk sayfada kalmalı (fazladan {extra}. tık)")
         self.assertEqual(self._page_links("öncekiler"), [])
         self.assertFalse(self.ro.textCursor().hasSelection(), "fazladan tıklar gezinme satırını seçmemeli")
-        self.assertFalse(self.ro._flow_timer.isActive(), "bağlantının eski yerindeki tıklar akış da açmamalı")
+        self.assertEqual(self.got, [], "bağlantının eski yerindeki tıklar akış da açmamalı")
         # ileri bağlantısı ilk sayfada da öbür sayfalardaki sütunda durur: oradan da hızlı tıklanabilir
         self._rapid_clicks(self._link_point("sonrakiler"), 3)
         _env.pump(20)
@@ -638,8 +653,8 @@ class RichOutputTest(unittest.TestCase):
         self._click(pos)
         self.assertEqual(self._first_shown(), 8)
 
-    # ------------------------------- bekleyen tek tık, çıktı değişince iptal edilir (KG-2)
-    def test_pending_click_is_dropped_when_the_output_changes(self):
+    # ------------------------------- tık beklemez: çıktı değişince eski aday için akış açılmaz (KG-2)
+    def test_click_is_not_deferred_past_an_output_change(self):
         st = {"input": "x", "profile": ["profil"],
               "ranked": [(0.9, [("ROT13", {}, "hello world this is a test")])]}
         brute = self._res([(0.9, [("ROT13", "", "hello world text")])])
@@ -647,36 +662,25 @@ class RichOutputTest(unittest.TestCase):
         changes = [("setPlainText", lambda: self.ro.setPlainText("başka bir aracın düz çıktısı")),
                    ("clear", self.ro.clear),
                    ("set_magic", lambda: self.ro.set_magic(st)),
-                   ("set_brute_results", lambda: self.ro.set_brute_results(brute)),
-                   ("(değişiklik yok)", None)]
+                   ("set_brute_results", lambda: self.ro.set_brute_results(brute))]
         for name, change in changes:
             with self.subTest(change=name):
                 self.ro.set_magic(st)
                 _env.pump(20)
                 del self.got[:]
-                x0, x1, y = self._char_box(self.ro._tips[0][0] + 2)
-                self._click(QPoint((x0 + x1) // 2, y))
-                self.assertEqual(self.got, [])
-                self.assertTrue(self.ro._flow_timer.isActive(), "senaryo: tıkın akışı bekliyor olmalı")
-                if change is None:
-                    self._settle()
-                    self.assertEqual(len(self.got), 1, "çıktı değişmediyse tık akışı açar")
-                    continue
+                self._click(self._click_target("["))
+                self.assertEqual(len(self.got), 1, "akış tıkın bırakışında hemen açılır")
                 change()
-                self.assertFalse(self.ro._flow_timer.isActive())
-                self.assertIsNone(self.ro._pending_flow)
                 self._settle()
-                self.assertEqual(self.got, [], "çıktı değişti: eski aday için akış penceresi açılmamalı")
+                self.assertEqual(len(self.got), 1, "çıktı değiştikten sonra gecikmiş bir akış açılmamalı")
 
-    def test_pending_click_is_dropped_when_the_page_changes(self):
+    def test_click_is_not_deferred_past_a_page_change(self):
         self._paged_brute()
-        a = next(a for a, _b, tip in self.ro._tips if tip.startswith("Algoritma"))
-        x0, x1, y = self._char_box(a + 2)
-        self._click(QPoint((x0 + x1) // 2, y))
-        self.assertTrue(self.ro._flow_timer.isActive(), "senaryo: tıkın akışı bekliyor olmalı")
+        self._click(self._click_target("["))
+        self.assertEqual(len(self.got), 1)
         self.ro._show_page(*self._page_links("sonrakiler")[0][2])
         self._settle()
-        self.assertEqual(self.got, [])
+        self.assertEqual(len(self.got), 1)
 
     # ------------------------------- "Sonuçları kopyala" için tam düz metin (KG-3)
     def _plain_candidates(self, text):
@@ -706,14 +710,15 @@ class RichOutputTest(unittest.TestCase):
         want = [st[-1][2] for _sc, st in res["ranked"] + res["other"]]
         for ln, t in zip(lines, want):
             self.assertTrue(ln.endswith(t), "aday sırası ve metni ekrandakiyle aynı, kırpılmadan")
-        self.assertIn("\n  [ 50.0%] ara⏎sonuc  →  " + long + "\n", text, "satır biçimi ekrandakiyle aynı")
-        self.assertEqual(lines[0], "  [ 90.0%] ranked text 0 abc")
+        self.assertIn("\n  [ 50.0%] Hex → Base64:  ara⏎sonuc  →  " + long + "\n", text,
+                      "satır biçimi ekrandakiyle aynı (zincir adıyla, \"akış ›\" belirteci olmadan)")
+        self.assertEqual(lines[0], "  [ 90.0%] ROT13:  ranked text 0 abc")
         for junk in ("sonrakiler", "öncekiler", " daha", "gösteriliyor", "…"):
             self.assertNotIn(junk, text)
         self.assertTrue(text.startswith("TAM BRUTE-FORCE SONUÇLARI\n  Anahtar havuzu: 2  ·  safha: 4\n"))
         self.assertIn("\n  Uzunluk: 5 karakter\n  Taranan düğüm: 9\n", text)
-        self.assertIn("\nOLASI ÇÖZÜMLER (26 aday · tıkla → akış)\n", text)
-        self.assertIn("\nDİĞER OKUNUR ÇIKTILAR (724 aday · tıkla → akış)\n", text)
+        self.assertIn("\nOLASI ÇÖZÜMLER (26 aday · puana ya da «akış ›» işaretine tıkla → tüm akış)\n", text)
+        self.assertIn("\nDİĞER OKUNUR ÇIKTILAR (724 aday · puana ya da «akış ›» işaretine tıkla → tüm akış)\n", text)
         self.assertIn("\n  • Hex: abc\n", text)
         self.assertIn("\n  • Base32  (bu girdiye uygulanamadı)\n", text)
         self.assertLess(text.index("OLASI ÇÖZÜMLER"), text.index("DİĞER OKUNUR"))
@@ -729,8 +734,9 @@ class RichOutputTest(unittest.TestCase):
         self.assertEqual(len(lines), n_ranked + n_other, "yalnız filtreyle eşleşen adaylar")
         self.assertTrue(all("abc" in ln.lower() for ln in lines))
         self.assertIn(long, text)
-        self.assertIn(f"\nOLASI ÇÖZÜMLER — filtre: 'abc'  ({n_ranked} eşleşme · tıkla → akış)\n", text)
-        self.assertIn(f"\nDİĞER OKUNUR ÇIKTILAR — filtre: 'abc'  ({n_other} eşleşme · tıkla → akış)\n", text)
+        hint = "puana ya da «akış ›» işaretine tıkla → tüm akış"
+        self.assertIn(f"\nOLASI ÇÖZÜMLER — filtre: 'abc'  ({n_ranked} eşleşme · {hint})\n", text)
+        self.assertIn(f"\nDİĞER OKUNUR ÇIKTILAR — filtre: 'abc'  ({n_other} eşleşme · {hint})\n", text)
         self.assertNotIn("İLK TUR", text, "filtre varken ilk tur dökümü ekranda da yok")
         for junk in ("sonrakiler", " daha", "gösteriliyor"):
             self.assertNotIn(junk, text)
@@ -748,7 +754,8 @@ class RichOutputTest(unittest.TestCase):
             with self.subTest(filt=filt):
                 self.ro.set_brute_results(res, filt)
                 self.assertEqual(self.ro._pages, [], "senaryo: sayfalama yok")
-                self.assertEqual(self.ro.brute_plain_text(), self.ro.toPlainText(),
+                # tek fark: ekrandaki satır sonu "akış ›" belirteci kopyada yer almaz
+                self.assertEqual(self.ro.brute_plain_text(), self.ro.toPlainText().replace("   akış ›\n", "\n"),
                                  "ekran ve kopya aynı kaynaktan üretilmeli")
         for empty in ({}, {"ranked": []}):
             self.ro.set_brute_results(empty)
@@ -821,7 +828,7 @@ class RichOutputTest(unittest.TestCase):
         # aday satır biçimi değişmez
         self.ro.set_brute_results(res)
         self.assertTrue(self._plain_candidates(self.ro.brute_plain_text())[-1].endswith(" other 723"))
-        self.assertTrue(self._plain_candidates(self.ro.brute_plain_text())[-1].startswith("  [ 30.0%] X"))
+        self.assertTrue(self._plain_candidates(self.ro.brute_plain_text())[-1].startswith("  [ 30.0%] Base64:  X"))
         # 'diğer' listesi yoksa not da yok
         self.ro.set_brute_results(self._res([(0.9, [("ROT13", "", "hello world text")])]))
         self.assertNotIn("yüzde bir olasılık", self.ro.toPlainText())

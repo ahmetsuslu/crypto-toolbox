@@ -75,8 +75,8 @@ Beaufort + straddling checkerboard, SHA-256 sayfa adresleme, Bifid + matrixsumli
    ve adım sayısına göredir, yüzde bir olasılık değildir).
 7. **Filtre** kutusuna beklenen parçayı yaz (`btc`, `seed`, `HALF`, `PRIVATE`…) — iki
    bölümde de arar, binlerce aday içinde anında bulur. Uzun listeler sayfalanır
-   ("sonrakiler ▸ / ◂ öncekiler"); aday metni hiçbir zaman kısaltılmaz. Bir adaya **tıkla**
-   → tüm akış penceresi (adım adım). "Sonuçları kopyala" filtreye uyan tüm adayları düz
+   ("sonrakiler ▸ / ◂ öncekiler"); aday metni hiçbir zaman kısaltılmaz. Bir adayın puanına ya da
+   satır sonundaki «akış ›» işaretine **tıkla** → tüm akış penceresi (adım adım). "Sonuçları kopyala" filtreye uyan tüm adayları düz
    metin olarak kopyalar.
 
 > Not: Keyed brute (Vigenère/Beaufort/…) doğası gereği tesadüfi okunur-benzeri çok aday üretir;

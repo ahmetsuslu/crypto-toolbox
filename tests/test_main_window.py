@@ -166,7 +166,7 @@ class SingleToolVsRecipeTest(_Base):
         self.w.recipe_run.click()
         _env.pump(20)
         self.assertEqual(self.w.output.toPlainText(), "Svool")
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete çalıştı")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete: 1 adım")
 
     def test_node_selected_after_stale_input_is_fresh(self):
         self._setup(live=False)
@@ -223,7 +223,7 @@ class RecipeRunCountTest(_Base):
         self.w.input.setPlainText("ABC")
         self.w._recipe_clear()
         _env.pump(DEBOUNCE)
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete temizlendi")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete boşaltıldı")
         self.assertEqual(self.w.output.toPlainText(), "")
 
     def test_dead_helper_removed(self):
@@ -279,7 +279,7 @@ class RecipeErrorTest(_Base):
         self.w.input.setPlainText("aGVsbG8=")
         _env.pump(DEBOUNCE)
         self.assertEqual(self.grand["result"], self.good)
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete çalıştı")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete: 3 adım")
 
     def test_error_in_middle_of_chain(self):
         # kök başarılı, ortadaki düğüm hata verir → yaprak temizlenir, çıktı hatayı gösterir
@@ -965,7 +965,7 @@ class ExitNodeModeTest(_Base):
         self.assertNotIn("araç seçin", self.w.statusBar().currentMessage())
         _env.pump(DEBOUNCE)
         self.assertEqual(self.w.output.toPlainText(), "Uryyb")
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete çalıştı")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete: 1 adım")
 
     def test_clearing_recipe_in_node_mode_resets_panel(self):
         root = self.add("ROT13")
@@ -974,7 +974,7 @@ class ExitNodeModeTest(_Base):
         _env.pump(20)
         self._assert_no_tool()
         self.assertEqual(self.w.output.toPlainText(), "")
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete temizlendi")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete boşaltıldı")
 
     def test_no_tool_state_is_not_saved_as_last_tool(self):
         root = self.add("ROT13")
@@ -999,7 +999,7 @@ class ExitNodeModeTest(_Base):
         self.assertEqual(self.w.recipe, [])
         self.assertEqual(self.w.output.toPlainText(), "Uryyb")
         self.assertEqual(self.w.current_op.name, "ROT13")
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete temizlendi")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete boşaltıldı")
 
     def test_selecting_tool_with_empty_input_clears_stale_output(self):
         self.w._select_tool_by_name("MD5")
@@ -1579,7 +1579,7 @@ class RichNodeSingleComputeTest(_Base):
         self.assertIn("GİRDİ PROFİLİ", node["result"])
         self.assertEqual(child["input"], node["result"])
         self.assertEqual(child["result"], self.run_tool("ROT13", node["result"]))
-        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete çalıştı")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Reçete: 2 adım")
 
     def test_magic_run_equals_formatted_rich(self):
         # Tek hesap yolunun dayandığı varsayım: run() = _format(rich())
@@ -1631,7 +1631,8 @@ class RichNodeSingleComputeTest(_Base):
         self.assertTrue(node["error"])
         self.assertIn("patladı", node["result"])
         self.assertIn("patladı", self.w.output.toPlainText())
-        self.assertIn("Reçete hata verdi", self.w.statusBar().currentMessage())
+        self.assertEqual(self.w.statusBar().currentMessage(),
+                         "Reçete: 1 adım · 1 hatalı (ilk: Bozuk zengin araç)")
 
 
 # --------------------------------------------------------------------------

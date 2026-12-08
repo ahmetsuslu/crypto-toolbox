@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.appdirs import pinboard_path
+from . import theme
 
 STORE = pinboard_path()   # CRYPTO_TOOLBOX_HOME ayarlıysa o klasörde
 
@@ -29,7 +30,13 @@ class _NoteEdit(QPlainTextEdit):
 
     Düzenlenebilir kutudan sürüklemede önerilen eylem "taşı"dır; olduğu gibi kabul edilirse
     Qt seçili metni kaynak kutudan (ör. Girdi) siler. Notun kendi içindeki sürükleme taşıma kalır.
+
+    Tab nota sekme yazmaz, odağı sonraki alana geçirir (klavye zinciri notta takılmasın).
     """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTabChangesFocus(True)
 
     def _copy_if_foreign(self, e):
         if e.isAccepted() and e.source() not in (self, self.viewport()):
@@ -138,13 +145,11 @@ class PinboardPanel(QWidget):
         outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(4)
 
-        hint = QLabel("Seçili metni buraya sürükleyin\nveya 📌 Panoya butonunu kullanın.")
-        hint.setStyleSheet("color:#888;")
-        hint.setWordWrap(True)
-        outer.addWidget(hint)
+        self.hint = QLabel("Seçili metni buraya sürükleyin\nveya 📌 Panoya butonunu kullanın.")
+        self.hint.setWordWrap(True)
+        outer.addWidget(self.hint)
 
         self.warn = QLabel()     # yalnız kayıt/yükleme sorununda görünür
-        self.warn.setStyleSheet("color:#c0392b;")
         self.warn.setWordWrap(True)
         self.warn.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.warn.hide()
@@ -153,6 +158,9 @@ class PinboardPanel(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setAcceptDrops(True)
+        # Görünmeyen Tab durağı olmasın: odak maddelerin metin alanlarına gider, QScrollArea odaklanan
+        # çocuğu kendisi görünür kaydırır; tekerlek kaydırması odak istemez.
+        self.scroll.setFocusPolicy(Qt.NoFocus)
         self.container = QWidget()
         self.container.setAcceptDrops(True)
         self.vbox = QVBoxLayout(self.container)
@@ -162,11 +170,19 @@ class PinboardPanel(QWidget):
         self.scroll.setWidget(self.container)
         outer.addWidget(self.scroll, 1)
 
-        clear = QPushButton("Panoyu temizle")
-        clear.clicked.connect(self._confirm_clear)
-        outer.addWidget(clear)
+        self.clear_btn = QPushButton("Panoyu boşalt…")
+        self.clear_btn.setToolTip("Tüm maddeleri ve notları siler (önce sorar; pano dosyası yedeklenir)")
+        self.clear_btn.clicked.connect(self._confirm_clear)
+        outer.addWidget(self.clear_btn)
 
+        self._apply_colors()
+        theme.notifier().changed.connect(self._apply_colors)
         self.load()
+
+    def _apply_colors(self):
+        """Yönerge soluk ('muted'), uyarı hata ('err') renginde; tema değişince yeniden uygulanır."""
+        self.hint.setStyleSheet(f"color:{theme.css('muted')};")
+        self.warn.setStyleSheet(f"color:{theme.css('err')};")
 
     # ----------------------------------------------------------- sürükle-bırak
     # Her zaman KOPYALA: düzenlenebilir kutudan sürüklemede önerilen eylem "taşı"dır;
@@ -223,15 +239,30 @@ class PinboardPanel(QWidget):
         self.save()
 
     def _confirm_clear(self):
-        """'Panoyu temizle' butonu: geri dönüşü olmadığı için önce sorar."""
+        """'Panoyu boşalt…' butonu: önce sorar; silmeden önce pano dosyasını yedekler.
+
+        Yedek adı soruda yazar. "Hayır" → hiçbir şey (yedek dahil) değişmez.
+        """
         if not self.items:
             return
+        self.save()     # bekleyen not dahil: yedek ekrandakinin aynısı olsun
+        try:
+            raw = STORE.read_bytes()
+        except Exception:
+            raw = json.dumps([it.data() for it in self.items], ensure_ascii=False, indent=2).encode("utf-8")
+        target = self._backup_target(raw)
+        where = (f"Silmeden önce pano '{target.name}' adıyla yedeklenir ({target.parent})."
+                 if target is not None else "Pano yedeklenemeyecek.")
         ans = QMessageBox.question(
-            self, "Panoyu temizle",
-            f"Panodaki {len(self.items)} madde ve notları kalıcı olarak silinsin mi?",
+            self, "Panoyu boşalt",
+            f"Panodaki {len(self.items)} madde ve notları silinsin mi?\n\n{where}",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if ans == QMessageBox.Yes:
-            self.clear_all()
+        if ans != QMessageBox.Yes:
+            return
+        if target is None or self._backup(raw, target) is None:
+            self._set_warn(save="Pano yedeklenemediği için boşaltılmadı.")
+            return
+        self.clear_all()
 
     # ------------------------------------------------------------- kalıcılık
     def _set_warn(self, load=None, save=None):
@@ -273,15 +304,27 @@ class PinboardPanel(QWidget):
         self.flush()    # pencere kapanırken son yazılan not kaybolmasın
         super().hideEvent(e)
 
-    def _backup(self, raw: bytes):
-        """Okunamayan pano dosyasını üzerine yazılmadan önce yedekler; yedeğin yolunu döndürür."""
+    @staticmethod
+    def _backup_target(raw: bytes):
+        """`raw` içeriğinin yedekleneceği yol: pinboard.json.bak; o ad başka içerikle doluysa
+        zaman damgalı ad. Dosya yazılmaz. Belirlenemezse None."""
         try:
             bak = STORE.with_name(STORE.name + ".bak")
-            if bak.exists():
-                if bak.read_bytes() == raw:
-                    return bak
+            if bak.exists() and bak.read_bytes() != raw:
                 bak = STORE.with_name(f"{STORE.name}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
-            bak.write_bytes(raw)
+            return bak
+        except Exception:
+            return None
+
+    def _backup(self, raw: bytes, target=None):
+        """Pano dosyasının içeriğini (okunamayan dosya ya da boşaltılan pano) yedekler; yedeğin
+        yolunu döndürür (yazılamazsa None). Aynı içerikli yedek zaten varsa yeniden yazılmaz."""
+        try:
+            bak = target if target is not None else self._backup_target(raw)
+            if bak is None:
+                return None
+            if not (bak.exists() and bak.read_bytes() == raw):
+                bak.write_bytes(raw)
             return bak
         except Exception:
             return None

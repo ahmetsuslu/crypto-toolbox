@@ -553,7 +553,7 @@ class AutoAnalyzeOp(Operation):
                    "görünmese bile) sonraki adımda genişletir — derinlik 1–20. Kaydırmalı "
                    "şifreler (ROT13/Atbash/Caesar) ilk katmanda ve her zincirin son adımı "
                    "olarak denenir. Anahtarlı şifreler burada denenmez (onlar Tam Brute-Force "
-                   "penceresindedir). Bir adaya tıklayınca tüm akış açılır.")
+                   "penceresindedir). Bir adayın puanına ya da satır sonundaki «akış ›» işaretine tıklayınca tüm akış açılır.")
 
     def params(self):
         return [Param("depth", "Zincir derinliği (1–20)", "int", default=3,

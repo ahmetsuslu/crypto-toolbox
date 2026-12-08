@@ -15,7 +15,7 @@ from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QProgressBar, QPushButton,
-    QApplication, QSplitter, QPlainTextEdit, QGroupBox, QLineEdit, QCheckBox,
+    QApplication, QSplitter, QPlainTextEdit, QGroupBox, QLineEdit, QCheckBox, QMessageBox,
 )
 
 from .rich_output import RichOutput
@@ -112,6 +112,8 @@ class BruteForceDialog(QDialog):
         self._text, self._keys, self._depth = text, keys, depth
         self.worker = None
         self._stopping = False    # Durdur'a basıldı, arama henüz dönmedi
+        self._flow = None         # tek akış penceresi (yeniden kullanılır)
+        self._closing = False     # X / "Kapat" ile açık kapatma sürüyor (Esc sorusu sorulmaz)
 
         v = QVBoxLayout(self)
 
@@ -332,9 +334,18 @@ class BruteForceDialog(QDialog):
         QApplication.clipboard().setText(self.output.brute_plain_text().replace("\x00", "␀"))
 
     def _open_flow(self, steps, input_text):
-        self._flow = FlowDialog(steps, input_text, self)
-        self._flow.setAttribute(Qt.WA_DeleteOnClose, True)   # kapatılan akış pencereleri birikmesin
-        self._flow.show()
+        # Tek akış penceresi yeniden kullanılır (kapatılınca yalnız gizlenir): pencereler birikmez
+        dlg = self._flow
+        try:
+            if dlg is not None:
+                dlg.set_flow(steps, input_text)
+        except RuntimeError:        # C++ nesnesi silinmiş
+            dlg = None
+        if dlg is None:
+            dlg = self._flow = FlowDialog(steps, input_text, self)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _on_done(self, res):
         src = self.sender()
@@ -351,6 +362,35 @@ class BruteForceDialog(QDialog):
             return
         super().keyPressEvent(e)
 
+    def _has_work(self):
+        """Kapatınca kaybolacak bir şey var mı: tarama sürüyor ya da sonuç gösteriliyor."""
+        w = self.worker
+        running = w is not None and self._result is None and not w._detached
+        return running or self._result is not None
+
+    def reject(self):
+        """Esc: önce filtreyi temizler; tarama sürüyor ya da sonuç varsa kapatmadan önce sorar.
+
+        X ve "Kapat" (açık eylem) sormadan kapatır: QDialog.closeEvent de buraya gelir.
+        """
+        if not self._closing:
+            if self.filter.text():
+                self.filter.clear()
+                self._filter_timer.stop()
+                self._apply_filter()
+                return
+            if self._has_work():
+                running = self._result is None
+                ans = QMessageBox.question(
+                    self, "Tam Brute-Force",
+                    ("Tarama sürüyor; pencere kapanırsa arama durdurulur." if running else
+                     "Sonuçlar pencereyle birlikte kaybolur; yeniden görmek için arama baştan "
+                     "çalıştırılmalıdır.") + "\n\nPencere kapatılsın mı?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if ans != QMessageBox.Yes:
+                    return
+        super().reject()
+
     def done(self, r):
         # Esc → reject() → done() yolunda closeEvent ÇAĞRILMAZ; X/Kapat da buradan geçer
         self.shutdown()
@@ -358,4 +398,8 @@ class BruteForceDialog(QDialog):
 
     def closeEvent(self, e):
         self.shutdown()
-        super().closeEvent(e)
+        self._closing = True
+        try:
+            super().closeEvent(e)
+        finally:
+            self._closing = False

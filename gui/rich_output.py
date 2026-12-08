@@ -1,23 +1,26 @@
-"""Çıktı alanı: düz metin + Otomatik analiz için tooltip'li, tıklanabilir görünüm.
+"""Çıktı alanı: düz metin + Otomatik analiz için ipuçlu, tıklanabilir görünüm.
 
 - Normal araçlarda düz metin.
-- Otomatik analiz (Magic): her aday adım adım (KISALTMADAN) çizilir.
-  Bir sonucun üstüne gelince TOOLTIP sadece algoritma adını gösterir.
-  Bir sonuca TIKLANINCA o adayın tüm akışı ayrı pencerede açılır (flow_requested).
-  Çift tıklama kelime seçer; akış penceresi açmaz.
+- Otomatik analiz (Magic): her aday adım adım (KISALTMADAN) çizilir:
+  ``  [ 85.0%] [anahtar: K] Base64 → ROT13:  sonuç1  →  nihai   akış ›``
+  Bir sonucun üstüne gelince ipucu algoritma adını gösterir. Adayın tüm akışı yalnız
+  PUANA ya da satır sonundaki "akış ›" belirtecine düz sol tıkla, bırakışta hemen açılır
+  (flow_requested). Sonuç metni seçilebilir düz metindir: tık akış açmaz, çift tık kelime seçer.
 - Tam brute-force: çizilen aday SAYISI sınırlıdır; kalanlara liste içindeki
   "sonrakiler ▸ / ◂ öncekiler" bağlantılarıyla ulaşılır. Kopyalama için
   brute_plain_text() TÜM adayları (sayfalamadan) düz metin olarak verir.
-Tooltip/tıklama aralıkları her render'da sıfırlanır → çıktı değişince güncellenir.
+İpucu/tıklama aralıkları her çizimde sıfırlanır → çıktı değişince güncellenir.
+Renkler gui.theme rollerinden okunur; tema değişince son zengin görünüm yeniden çizilir.
 """
 from __future__ import annotations
 
 import bisect
-import time
 
 from PySide6.QtWidgets import QTextEdit, QToolTip, QApplication
-from PySide6.QtGui import QTextCharFormat, QFont, QColor, QTextCursor
-from PySide6.QtCore import QEvent, Signal, Qt, QPointF, QTimer
+from PySide6.QtGui import QTextCharFormat, QFont, QTextCursor
+from PySide6.QtCore import QEvent, Signal, Qt, QPointF
+
+from . import theme
 
 # Brute-force görünümünde bir başlık altında ÇİZİLEN aday sayısının üst sınırı. Aday
 # metni asla kırpılmaz; yalnız gösterilen aday SAYISI sınırlanır ve başlıkta belirtilir.
@@ -26,6 +29,24 @@ _MAX_SHOWN = 1000
 # aşıldığında yine aday sayısı azaltılır (en az bir aday her zaman TAM gösterilir).
 # Sınır yalnız bir SAYFAYI belirler: kalan adaylar "sonrakiler ▸" bağlantısıyla çizilir.
 _MAX_SHOWN_CHARS = 400_000
+
+#: Adayın tüm akışını açan belirteç (satır sonunda; düz metin kopyasında yer almaz)
+FLOW_MARK = "akış ›"
+_FLOW_TIP = "Tüm akışı göster"
+#: Aday listesi başlıklarındaki tıklama ipucu
+_CLICK_HINT = "puana ya da «akış ›» işaretine tıkla → tüm akış"
+
+
+def _fmt(role=None, bold=False, underline=False):
+    """Tema rolünden renkli karakter biçimi."""
+    f = QTextCharFormat()
+    if role:
+        f.setForeground(theme.color(role))
+    if bold:
+        f.setFontWeight(QFont.Bold)
+    if underline:
+        f.setFontUnderline(True)
+    return f
 
 
 class RichOutput(QTextEdit):
@@ -43,24 +64,32 @@ class RichOutput(QTextEdit):
         self._clicks = []  # (başlangıç, bitiş, steps)
         self._flow_input = ""
         self._press_pos = None   # sol tuşun basıldığı yer (tık / sürükleme ayrımı)
-        self._press_t = 0.0      # ... ve anı (tek tık / çift tık ayrımı)
-        # Tek tık akışı açar, çift tık kelime seçer: tıkın akışı, çift tıklama süresi
-        # dolup ikinci tık gelmeyince yayılır.
-        self._pending_flow = None
-        self._flow_timer = QTimer(self)
-        self._flow_timer.setSingleShot(True)
-        self._flow_timer.timeout.connect(self._emit_flow)
         self._pages = []   # (başlangıç, bitiş, (bölüm, sayfa başlangıçları)) — sayfa bağlantıları
         self._brute = None  # GÖSTERİLEN brute sonucu (res, filt): sayfa bağlantısı ve kopya bunu kullanır
+        self._magic = None  # GÖSTERİLEN Magic durumu (tema değişince yeniden çizilir)
         self._page = {}     # bölüm → [önceki sayfaların başlangıçları…, gösterilen sayfanınki]
         self._cur = None
         self._in_block = False   # zengin çizim sürüyor (tek düzenleme bloğu)
         self._plain = None  # düz metin üretimi sürerken parça listesi (_w belgeye yazmaz)
+        theme.notifier().changed.connect(self._on_theme)
+
+    def _on_theme(self):
+        """Renk düzeni değişti: son zengin görünüm etkin temanın renkleriyle yeniden çizilir
+        (metin, gösterilen sayfa ve kaydırma konumu aynı kalır). Düz metin etkilenmez."""
+        if self._brute is None and self._magic is None:
+            return
+        bar = self.verticalScrollBar()
+        pos = bar.value()
+        if self._brute is not None:
+            self._draw_brute()
+        else:
+            self.set_magic(self._magic)
+        bar.setValue(pos)
 
     def setPlainText(self, text):
         self._end_block()
-        self._cancel_flow()     # eski çıktıdaki tık yeni çıktı için pencere açmasın
         self._brute = None
+        self._magic = None
         self._tips = []
         self._clicks = []
         self._pages = []
@@ -106,12 +135,10 @@ class RichOutput(QTextEdit):
 
     def mousePressEvent(self, e):
         self._press_pos = e.position().toPoint() if e.button() == Qt.LeftButton else None
-        self._press_t = time.monotonic()
         super().mousePressEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        # Çift tıklama kelime seçer: ilk tıkın bekleyen akış penceresi açılmaz
-        self._cancel_flow()
+        # Çift tıklama kelime seçer (sonuç metni tıklanabilir değildir: akış açılmaz)
         if e.button() == Qt.LeftButton and not e.modifiers() & Qt.ShiftModifier:
             pos = e.position().toPoint()
             page = self._find(self._pages, self._index_at(pos))
@@ -134,42 +161,25 @@ class RichOutput(QTextEdit):
         i = bisect.bisect_left(self._pages, block.position(), key=lambda r: r[0])
         return i < len(self._pages) and self._pages[i][0] < block.position() + block.length()
 
-    def _emit_flow(self):
-        pending, self._pending_flow = self._pending_flow, None
-        if pending:
-            self.flow_requested.emit(*pending)
-
-    def _cancel_flow(self):
-        """Bekleyen tek tıkın akışını iptal eder (çift tık, gizlenme, çıktının değişmesi)."""
-        self._flow_timer.stop()
-        self._pending_flow = None
-
-    def hideEvent(self, e):
-        # görünüm gizlendikten sonra bekleyen tık pencere açmasın
-        self._cancel_flow()
-        super().hideEvent(e)
-
     def mouseReleaseEvent(self, e):
         press, self._press_pos = self._press_pos, None
         pos = e.position().toPoint()
         super().mouseReleaseEvent(e)
-        # Akış yalnız DÜZ SOL TIKLA açılır: sağ/orta tık (menü, yapıştırma) ve sürükleyerek
-        # metin seçme açmaz.
+        # Akış yalnız DÜZ SOL TIKLA açılır: sağ/orta tık (menü, yapıştırma), Shift+tık (seçimi
+        # uzatır) ve sürükleyerek metin seçme açmaz. Tıklanabilir olan yalnız puan ve "akış ›"
+        # belirtecidir (seçilebilir metinle çakışmaz): beklemeden, bırakışta açılır.
         if (e.button() == Qt.LeftButton and press is not None
+                and not e.modifiers() & Qt.ShiftModifier
                 and (pos - press).manhattanLength() < QApplication.startDragDistance()):
             idx = self._index_at(pos)
             page = self._find(self._pages, idx)
-            if page and not e.modifiers() & Qt.ShiftModifier:   # Shift+tık seçimi uzatır, tık sayılmaz
+            if page:
                 # seçim denetiminden ÖNCE: Qt hızlı tıkı üçlü tık sayıp satırı seçmiş olsa da tık sayılır
                 self._show_page(*page)
                 return
             steps = self._find(self._clicks, idx)
             if steps and not self.textCursor().hasSelection():
-                # Hemen açma: çift tıklama süresi içinde ikinci tık gelirse bu bir kelime
-                # seçmedir (mouseDoubleClickEvent bekleyen akışı iptal eder).
-                self._pending_flow = (steps, self._flow_input)
-                waited = int((time.monotonic() - self._press_t) * 1000)
-                self._flow_timer.start(max(0, QApplication.doubleClickInterval() - waited))
+                self.flow_requested.emit(steps, self._flow_input)
 
     def mouseMoveEvent(self, e):
         # İmleç yalnız gerçekten tıklanabilir (akış / sayfa bağlantısı) aralıkta el; diğer yerde normal
@@ -181,8 +191,8 @@ class RichOutput(QTextEdit):
     # ------------------------------------------------------------- yardımcılar
     def clear(self):
         self._end_block()   # önceki çizim hatayla yarıda kaldıysa bloğu açık bırakma
-        self._cancel_flow()  # silinen çıktıdaki tık pencere açmasın
         self._brute = None   # gösterilen brute sonucu kalmadı (kopyalanmaz; belleği de bırakılır)
+        self._magic = None
         # ipucu/tıklama aralıkları silinen metne aittir: boş belgede asılı kalmasın
         self._tips = []
         self._clicks = []
@@ -219,43 +229,43 @@ class RichOutput(QTextEdit):
             self._pages.append((start, end, page))
 
     def _render_candidate(self, score, steps, key=None):
-        scf = QTextCharFormat()
-        scf.setFontWeight(QFont.Bold)
-        scf.setForeground(QColor("#2d8" if score >= 0.7 else "#aa7"))
-        self._w(f"  [{score*100:5.1f}%] ", scf, steps=steps)
+        """Aday satırı: ``  [ 85.0%] [anahtar: K] A → B:  sonuç1  →  nihai   akış ›``.
+
+        Ara ve nihai sonuçlar TAM yazılır (satır sonu → ⏎). Tıklanabilir olan yalnız puan ve
+        "akış ›" belirtecidir; belirteç düz metin kopyasında (brute_plain_text) yer almaz.
+        """
+        self._w("  ")
+        self._w(f"[{score*100:5.1f}%]", _fmt("ok" if score >= 0.7 else "muted", bold=True),
+                tip=_FLOW_TIP, steps=steps)
+        self._w(" ")
         if key:
-            kf = QTextCharFormat()
-            kf.setForeground(QColor("#e0a040"))
-            self._w(f"[anahtar: {key}] ", kf, steps=steps)
-        arrow = QTextCharFormat()
-        arrow.setForeground(QColor("#888"))
+            self._w(f"[anahtar: {key}] ", _fmt("key"))
+        muted = _fmt("muted")
+        if steps:
+            self._w(" → ".join(algo for algo, _params, _res in steps) + ":  ", muted)
         for i, (algo, _params, res) in enumerate(steps):
             if i > 0:
-                self._w("  →  ", arrow, steps=steps)
+                self._w("  →  ", muted)
             last = (i == len(steps) - 1)
-            tok = QTextCharFormat()
-            tok.setForeground(QColor("#2d8" if last else "#4ea1ff"))
-            tok.setFontUnderline(True)
-            self._w(res.replace("\n", "⏎"), tok, tip=f"Algoritma: {algo}  (tıkla → tüm akış)", steps=steps)
+            self._w(res.replace("\n", "⏎"), _fmt("ok" if last else "link"), tip=f"Algoritma: {algo}")
+        if self._plain is None:
+            self._w("   ")
+            self._w(FLOW_MARK, _fmt("link"), tip=_FLOW_TIP, steps=steps)
         self._w("\n")   # satır sonu tıklanabilir değil (sağdaki boşluk akış açmasın)
 
     def _render_sweep(self, sweep):
-        head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
-        hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
-        grey = QTextCharFormat(); grey.setForeground(QColor("#777"))
+        head = _fmt(bold=True)
+        muted = _fmt("muted")
         ok_n = sum(1 for _n, r in sweep if r is not None)
         self._w(f"\nİLK TUR — tüm çözücüler girdiye uygulandı  ", head)
-        self._w(f"({ok_n}/{len(sweep)} uygulandı)\n", hint)
+        self._w(f"({ok_n}/{len(sweep)} uygulandı)\n", muted)
         for name, res in sweep:
             self._w("  • ")
-            lab = QTextCharFormat(); lab.setFontUnderline(True)
             if res is None:
-                lab.setForeground(QColor("#777"))
-                self._w(name, lab, tip=f"Algoritma: {name}")
-                self._w("  (bu girdiye uygulanamadı)\n", grey)
+                self._w(name, muted, tip=f"Algoritma: {name}")
+                self._w("  (bu girdiye uygulanamadı)\n", muted)
             else:
-                lab.setForeground(QColor("#6cf"))
-                self._w(name, lab, tip=f"Algoritma: {name}")
+                self._w(name, _fmt("link"), tip=f"Algoritma: {name}")
                 self._w(": " + res.replace("\n", "⏎") + "\n")
 
     def _finish(self):
@@ -270,20 +280,20 @@ class RichOutput(QTextEdit):
         if st.get("empty"):
             self._w("(girdi boş)")
             self._finish()
+            self._magic = st
             return
 
-        head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
-        hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
+        head = _fmt(bold=True)
+        hint = _fmt("muted")
 
         self._w("GİRDİ PROFİLİ\n", head)
         for ln in st["profile"]:
             self._w("  " + ln + "\n")
         if st.get("note"):
-            nf = QTextCharFormat(); nf.setForeground(QColor("#3a9"))
-            self._w("  Not: " + st["note"] + "\n", nf)
+            self._w("  Not: " + st["note"] + "\n", _fmt("note"))
 
         self._w("\nOLASI ÇÖZÜMLER  ", head)
-        self._w(f"({len(st['ranked'])} aday · üstüne gel → algoritma · tıkla → tüm akış)\n", hint)
+        self._w(f"({len(st['ranked'])} aday · {_CLICK_HINT})\n", hint)
 
         if not st["ranked"]:
             self._w("  (anlamlı bir kod çözme bulunamadı)\n")
@@ -296,6 +306,7 @@ class RichOutput(QTextEdit):
         if st.get("sweep"):
             self._render_sweep(st["sweep"])
         self._finish()
+        self._magic = st     # yalnız başarıyla çizilen durum tema değişiminde yeniden çizilir
 
     # -------------------------------------------------- Tam brute-force görünümü
     def set_brute_results(self, res: dict, filt: str = ""):
@@ -314,7 +325,7 @@ class RichOutput(QTextEdit):
 
         Ekran aday SAYISINI sayfalara böler; burada (etkin filtreyle eşleşen) TÜM adaylar,
         metinleri kırpılmadan yer alır. Satırlar ekrandakiyle aynı koddan üretilir; yalnız
-        sayfa bağlantıları ve sayfa notları yoktur. Brute sonucu gösterilmiyorsa görünen metin.
+        sayfa bağlantıları, sayfa notları ve satır sonundaki "akış ›" belirteci yoktur. Brute sonucu gösterilmiyorsa görünen metin.
         """
         if self._brute is None:
             return self.toPlainText()
@@ -345,8 +356,8 @@ class RichOutput(QTextEdit):
         full=True: sayfalama yok, TÜM adaylar (düz metin kopyası).
         """
         res, filt = self._brute
-        head = QTextCharFormat(); head.setFontWeight(QFont.Bold)
-        hint = QTextCharFormat(); hint.setForeground(QColor("#888"))
+        head = _fmt(bold=True)
+        hint = _fmt("muted")
 
         self._w("TAM BRUTE-FORCE SONUÇLARI\n", head)
         self._w(f"  Anahtar havuzu: {len(res.get('keys', []))}  ·  safha: {res.get('depth', '-')}\n", hint)
@@ -362,7 +373,8 @@ class RichOutput(QTextEdit):
             ranked = [(sc, st) for sc, st in ranked if st and filt in st[-1][2].lower()]
             other = [(sc, st) for sc, st in other if st and filt in st[-1][2].lower()]
 
-        link = QTextCharFormat(); link.setForeground(QColor("#4ea1ff")); link.setFontUnderline(True)
+        # Sayfa bağlantıları gerçek gezinme bağlantısıdır: altı çizili kalan tek parça bunlardır
+        link = _fmt("link", underline=True)
         unit = "eşleşme" if filt else "aday"
         heads = {}      # bölüm → başlık satırının belge konumu
 
@@ -386,10 +398,13 @@ class RichOutput(QTextEdit):
             self._w("\n")
             if not full:
                 heads[key] = self._cur.position()
+            # Başlık kalın; parantez içi (sayı + tıklama ipucu) Otomatik analizdeki gibi soluk ve normal ağırlıkta
             if filt:
-                self._w(f"{title} — filtre: '{filt}'  ({len(items)} eşleşme{cut}{extra} · tıkla → akış)\n", head)
+                self._w(f"{title} — filtre: '{filt}'  ", head)
+                self._w(f"({len(items)} eşleşme{cut}{extra} · {_CLICK_HINT})\n", hint)
             else:
-                self._w(f"{title} ({len(items)} aday{cut}{extra} · tıkla → akış)\n", head)
+                self._w(f"{title} ", head)
+                self._w(f"({len(items)} aday{cut}{extra} · {_CLICK_HINT})\n", hint)
             prev = (key, starts[:-1]) if len(starts) > 1 else None
             more = (key, starts + [end]) if end < len(items) else None
             return shown, prev, more, len(items) - end

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Signal
 
 from core.operation import Operation, Param
+from . import theme
 
 
 class ParamPanel(QWidget):
@@ -21,8 +22,16 @@ class ParamPanel(QWidget):
         self._form.setContentsMargins(8, 8, 8, 8)
         self._widgets: dict[str, tuple[Param, QWidget]] = {}
         self._placeholder = QLabel("Soldan bir araç seçin.")
-        self._placeholder.setStyleSheet("color: #888;")
+        self._style_placeholder()
         self._form.addRow(self._placeholder)
+        theme.notifier().changed.connect(self._style_placeholder)
+
+    def _style_placeholder(self):
+        """Yer tutucu soluk (tema 'muted') renkte; tema değişince yeniden uygulanır."""
+        try:
+            self._placeholder.setStyleSheet(f"color: {theme.css('muted')};")
+        except RuntimeError:
+            pass        # yer tutucu formdan kaldırılıp silinmiş
 
     def _clear(self):
         # takeAt() yalnız öğeyi çıkarır, boş satırı bırakır (her build'de satırlar birikir);
@@ -39,7 +48,7 @@ class ParamPanel(QWidget):
         """Formu boşaltır ve 'araç seçilmedi' yer tutucusunu gösterir."""
         self._clear()
         self._placeholder = QLabel("Soldan bir araç seçin.")
-        self._placeholder.setStyleSheet("color: #888;")
+        self._style_placeholder()
         self._form.addRow(self._placeholder)
 
     def build(self, op: Operation):

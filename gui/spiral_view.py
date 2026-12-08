@@ -22,9 +22,19 @@ from PySide6.QtWidgets import (
 )
 
 from core.ops.transform import _spiral_coords
+from . import theme
 
 _CW = "Saat yönü (⟳)"
 _CCW = "Saat tersi (⟲)"
+
+# VERİ RENKLERİ (temadan bağımsız; zemin ve yazı birlikte verilir, her temada okunur):
+# dolu hücrenin yazısı (zemini spiral sırası gradyanıdır) ve lejant örnekleri.
+_CELL_TEXT = "#111111"
+_LEGEND = ("Renk = spiral okuma sırası: "
+           "<span style='background:#c0392b;color:#fff'>&nbsp;ilk&nbsp;</span> → "
+           "<span style='background:#ecf0f1;color:#111'>&nbsp;orta&nbsp;</span> → "
+           "<span style='background:#2471a3;color:#fff'>&nbsp;son&nbsp;</span>"
+           " &nbsp;(hücre ipucunda sıra no)")
 
 
 class SpiralView(QDialog):
@@ -59,11 +69,7 @@ class SpiralView(QDialog):
         top.addWidget(self.spin_pick)
         v.addLayout(top)
 
-        legend = QLabel("Renk = spiral okuma sırası: "
-                        "<span style='background:#c0392b;color:#fff'>&nbsp;ilk&nbsp;</span> → "
-                        "<span style='background:#ecf0f1'>&nbsp;orta&nbsp;</span> → "
-                        "<span style='background:#2471a3;color:#fff'>&nbsp;son&nbsp;</span>"
-                        " &nbsp;(hücre ipucunda sıra no)")
+        legend = QLabel(_LEGEND)
         v.addWidget(legend)
 
         self.table = QTableWidget(self._rows, self._cols)
@@ -91,9 +97,16 @@ class SpiralView(QDialog):
         cp_sp = QPushButton("Spirali kopyala")
         cp_sp.clicked.connect(lambda: QApplication.clipboard().setText(self.sp.toPlainText()))
         close = QPushButton("Kapat"); close.clicked.connect(self.accept)
+        for b in (cp_rm, cp_sp, close):
+            b.setAutoDefault(False)     # Enter hiçbir düğmeyi kendiliğinden tetiklemez
         btns.addWidget(cp_rm); btns.addWidget(cp_sp); btns.addStretch(); btns.addWidget(close)
         v.addLayout(btns)
 
+        self._render(self.spin_pick.currentText())
+        # boş hücre zemini temadan: renk düzeni değişince ızgara yeniden boyanır
+        theme.notifier().changed.connect(self._on_theme)
+
+    def _on_theme(self):
         self._render(self.spin_pick.currentText())
 
     def _render(self, spin):
@@ -136,10 +149,10 @@ class SpiralView(QDialog):
                     si = spiral_order.get((r, c))
                     t = (si / (total - 1)) if total > 1 and si is not None else 0.0
                     it.setBackground(QBrush(QColor.fromHsvF(0.0 + t * 0.62, 0.45, 1.0)))
-                    it.setForeground(QBrush(QColor("#111")))
+                    it.setForeground(QBrush(QColor(_CELL_TEXT)))
                     it.setToolTip(f"satır {r}, sütun {c}\nsatır-majör #{idx}\nspiral okuma #{si}")
                 else:
-                    it.setBackground(QBrush(QColor("#f4f4f4")))
+                    it.setBackground(QBrush(theme.color("readonly_bg")))
                     it.setToolTip(f"satır {r}, sütun {c} (boş)")
                 self.table.setItem(r, c, it)
         for c in range(cols):

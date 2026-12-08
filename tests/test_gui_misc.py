@@ -62,7 +62,10 @@ def _scenario(name):
     assert worker.isRunning(), "arama çalışıyor olmalı"
 
     if name == "esc":
-        QTest.keyClick(dlg, Qt.Key_Escape)          # reject() → done(); closeEvent ÇAĞRILMAZ
+        # Tarama sürerken Esc önce sorar (UX planı Aşama 1): "Evet" → reject() → done(); closeEvent ÇAĞRILMAZ
+        with mock.patch("gui.brute.QMessageBox.question", return_value=QMessageBox.Yes) as q:
+            QTest.keyClick(dlg, Qt.Key_Escape)
+        assert q.call_count == 1, "tarama sürerken Esc sormalı"
         assert not dlg.isVisible()
     elif name == "close_slow":
         t0 = time.monotonic()
@@ -223,15 +226,17 @@ class BruteDialogTest(unittest.TestCase):
         self.assertIn("1 diğer okunur", dlg.status.text())
         self.assertIn("btcseed 9f86", dlg.output.toPlainText())
 
-    def test_flow_windows_are_deleted_on_close(self):
+    def test_flow_window_is_reused_not_piled_up(self):
+        # UX planı Aşama 1: tek FlowDialog örneği set_flow ile yeniden doldurulur
         from gui.flow import FlowDialog
         dlg = self._finished_dialog()
-        for _ in range(3):
-            dlg._open_flow([("ROT13", "", "hello")], "uryyb")
-            self.assertTrue(dlg._flow.testAttribute(Qt.WA_DeleteOnClose))
+        for i in range(3):
+            dlg._open_flow([("ROT13", "", f"hello {i}")], "uryyb")
+            self.assertTrue(dlg._flow.isVisible(), "kapatılan pencere yeniden açılmalı")
+            self.assertEqual(dlg._flow.final_text(), f"hello {i}", "yeni akış gösterilmeli")
             dlg._flow.close()
-        _env.pump(50)
-        self.assertEqual(dlg.findChildren(FlowDialog), [], "kapatılan akış pencereleri birikmemeli")
+            _env.pump(20)
+        self.assertEqual(len(dlg.findChildren(FlowDialog)), 1, "kapatılan akış pencereleri birikmemeli")
 
 
     # -- guidiger-7: otomatik başlamaz; aile seçimi Başlat'ta uygulanır
@@ -485,7 +490,7 @@ class BruteDialogTest(unittest.TestCase):
         self.assertEqual(len(lines), 750, "panoya TÜM adaylar gitmeli")
         self.assertEqual([ln for ln in lines if not ln.startswith(("  [ 90.0%] ", "  [ 50.0%] ", "  [ 30.0%] "))], [])
         self.assertTrue(lines[-1].endswith(" other 723"))
-        self.assertIn("\n  [ 50.0%] ara⏎sonuc  →  " + long + "\n", text, "uzun aday metni tam olmalı")
+        self.assertIn("\n  [ 50.0%] Hex → Base64:  ara⏎sonuc  →  " + long + "\n", text, "uzun aday metni tam olmalı")
         for junk in ("sonrakiler", "öncekiler", " daha", "gösteriliyor"):
             self.assertNotIn(junk, text)
         self.assertIn("TAM BRUTE-FORCE SONUÇLARI", text)
@@ -545,42 +550,40 @@ class BruteDialogTest(unittest.TestCase):
         self.assertIn("first␀half", text)
         self.assertIn("candidate after the nul", text)
 
-    # -- KG-2: sonuçlar silinince (Başlat) bekleyen tık eski aday için akış penceresi açmaz
-    def test_click_pending_when_the_search_restarts_opens_no_flow_window(self):
+    # -- KG-2: sonuçlar silinince (Başlat) eski adayın yerine tık akış penceresi açmaz
+    def test_click_after_the_search_restarts_opens_no_flow_window(self):
         from PySide6.QtCore import QEvent, QPoint
         from PySide6.QtGui import QMouseEvent, QTextCursor
-        from PySide6.QtWidgets import QApplication
         from gui.flow import FlowDialog
-        self.addCleanup(QApplication.setDoubleClickInterval, QApplication.doubleClickInterval())
-        QApplication.setDoubleClickInterval(60)
+        from PySide6.QtWidgets import QApplication
         dlg = self._finished_dialog()
         dlg.show()
         _env.pump(50)
         ro = dlg.output
+        text = ro.toPlainText()
+        a = next(a for a, b, _s in ro._clicks if text[a:b].startswith("["))     # adayın puanı
+        c0, c1 = QTextCursor(ro.document()), QTextCursor(ro.document())
+        c0.setPosition(a + 1)
+        c1.setPosition(a + 2)
+        r0, r1 = ro.cursorRect(c0), ro.cursorRect(c1)
+        pos = QPoint((r0.x() + r1.x()) // 2, r0.center().y())
 
-        def click_candidate():
-            a = next(a for a, _b, tip in ro._tips if tip.startswith("Algoritma"))
-            c0, c1 = QTextCursor(ro.document()), QTextCursor(ro.document())
-            c0.setPosition(a)
-            c1.setPosition(a + 1)
-            r0, r1 = ro.cursorRect(c0), ro.cursorRect(c1)
-            pos = QPoint((r0.x() + r1.x()) // 2, r0.center().y())
+        def click():
             vp = ro.viewport()
             for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
                 QApplication.sendEvent(vp, QMouseEvent(kind, QPointF(pos), QPointF(vp.mapToGlobal(pos)),
                                                        Qt.LeftButton, buttons, Qt.NoModifier))
-            self.assertTrue(ro._flow_timer.isActive(), "senaryo: tıkın akışı bekliyor olmalı")
 
-        click_candidate()
-        _env.pump(300)
+        click()
         flows = dlg.findChildren(FlowDialog)
-        self.assertEqual(len(flows), 1, "senaryo: sonuçlar dururken tık akış penceresini açar")
+        self.assertEqual(len(flows), 1, "senaryo: sonuçlar dururken puana tık akış penceresini HEMEN açar")
+        self.assertTrue(flows[0].isVisible())
         flows[0].close()
         _env.pump(50)
-        click_candidate()
         dlg._start_run()                    # Başlat: görünüm boşaltılır, yeni arama başlar
+        click()
         _env.pump(300)
-        self.assertEqual(dlg.findChildren(FlowDialog), [], "silinen sonuçtaki tık akış penceresi açmamalı")
+        self.assertFalse(flows[0].isVisible(), "silinen sonucun yerine tık akış penceresi açmamalı")
 
 
 # ------------------------------------------------------------ güncelleme denetimi
@@ -1207,7 +1210,7 @@ class PinboardTest(unittest.TestCase):
         p = self._panel()
         p.add_item("a")
         p.add_item("b")
-        btn = next(b for b in p.findChildren(QPushButton) if b.text() == "Panoyu temizle")
+        btn = next(b for b in p.findChildren(QPushButton) if b.text() == "Panoyu boşalt…")
         with mock.patch.object(self.pb.QMessageBox, "question", return_value=QMessageBox.No) as q:
             btn.click()
             self.assertEqual(q.call_count, 1)
