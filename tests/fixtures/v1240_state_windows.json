@@ -1,0 +1,49 @@
+{
+ "measured": {
+  "platform": "windows",
+  "screen": [
+   1920,
+   1080
+  ],
+  "window": [
+   1880,
+   980
+  ],
+  "min_width": 1560,
+  "dock_width": 330,
+  "dock_area": 2,
+  "dock_floating": false,
+  "main_split": [
+   488,
+   1053
+  ],
+  "left_split": [
+   368,
+   553
+  ],
+  "io_split": [
+   225,
+   190,
+   377
+  ]
+ },
+ "bytes": {
+  "geometry": "AdnQywADAAAAAAAAAAAAAAAAB1cAAAPTAAAAAAAAAAAAAAdXAAAD0wAAAAEAAAAAB4AAAAAAAAAAAAAAB1cAAAPT",
+  "windowState": "AAAA/wAAAAD9AAAAAQAAAAEAAAFKAAADnvwCAAAAAfsAAAAYAHAAaQBuAGIAbwBhAHIAZABEAG8AYwBrAQAAACEAAAOeAAAAnAD///8AAAYKAAADngAAAAQAAAAEAAAACAAAAAj8AAAAAA==",
+  "mainSplit": "AAAA/wAAAAEAAAACAAAB6AAABJ0B/////wEAAAABAA==",
+  "ioSplit": "AAAA/wAAAAEAAAADAAAA7QAAAL4AAAGNAf////8BAAAAAgA=",
+  "leftSplit": "AAAA/wAAAAEAAAACAAABcAAAAikB/////wEAAAACAA=="
+ },
+ "text": {
+  "lastTool": "Vigenère",
+  "inputText": "LXFOPVEFRNHR",
+  "outputText": "BTHELXUBTDDT",
+  "recipe": "[{\"op\": \"ROT13\", \"values\": {}, \"children\": [{\"op\": \"Atbash\", \"values\": {}, \"children\": []}]}]",
+  "recipeSrc": "LXFOPVEFRNHR",
+  "globalKey": ""
+ },
+ "bool": {
+  "live": false,
+  "useGlobalKey": false
+ }
+}
