@@ -9,7 +9,7 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- **95 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+- **98 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
   Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
@@ -46,14 +46,37 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   - **Görünüm > Reçete konumu:** Altta / Yanda / Ayrı pencere. Reçete kalıcıdır.
 - **Girdi/çıktı istatistik satırı:** her kutunun altında karakter / harf / rakam /
   boşluk / satır / benzersiz karakter sayısı ve en sık karakter.
-- **★ Otomatik analiz (Magic):** girdiyi anahtarsız kodlama çözücülerinden (Base64/32/16/58/
-  45/85, ikili, sekizli, ondalık, Mors, A1Z26, a/b-ikili, harf→rakam→bayt…) zincirleme
-  geçirir; her dal (ara sonuç iyi görünmese bile) bir sonraki katmanda genişletilir.
-  Zincir derinliği 1–20 (varsayılan 3); arama zaman bütçelidir. Kaydırmalı şifreler
-  (ROT13/Atbash/Caesar) ilk katmanda ve zincirin son adımı olarak denenir. Sonuçlar
-  okunabilirliğe göre sıralanır; bir aday seçilince Girdiye taşı / Pano'ya / Kopyala o
-  adaya uygulanır; bir adayın puanına ya da satır sonundaki «akış ›» işaretine tıklayınca **Çözüm akışı** penceresi adım adım
-  açılır. **Anahtarlı şifreler Magic'te denenmez** — onlar Tam Brute-Force'tadır.
+- **★ Otomatik analiz (Magic):** hızlı ve etkileşimli ilk analiz; Tam Brute-Force'un hafif
+  kardeşidir. Arka planda çalışır: yazarken pencere donmaz, çıktının üstündeki şerit
+  ilerlemeyi gösterir (**Durdur** o ana kadar bulunanları bırakır).
+  - **Zincirler:** girdi kodlama çözücülerinden (Base64/32/16/58/45/85, ikili, sekizli,
+    ondalık, Mors, A1Z26, a/b-ikili, harf→rakam→bayt…) ve ek adımlardan (URL, HTML
+    varlıkları, Quoted-Printable, **Sıkıştırma aç**, **Base36**, **Base62**, ters çevrilmiş
+    Base64) geçirilir; her dal bir sonraki katmanda genişletilir. Zincir derinliği 1–20
+    (varsayılan 3). Her katmanda umut verici ara sonuçlar önce açılır.
+  - **Uç adımlar:** kaydırmalı şifreler (ROT13/Atbash/Caesar) ile Ters çevir, Affine, tek
+    bayt XOR, Rail Fence, Scytale, Spiral ve İkili dizi en umut verici düğümlerde denenir;
+    her aileden yalnız en iyi k varyant (varsayılan 2) tutulur.
+  - **Anahtarlı katman:** anahtar alanı genel anahtara bağlıdır. Anahtar (ve seçiliyse
+    Pano'da "anahtar adayı" işaretli maddeler) Vigenère, Beaufort, Autokey, Playfair, Bifid,
+    Gronsfeld, XOR, AES ve OpenSSL ile girdiye ve en iyi birkaç ara sonuca hafifçe denenir.
+    Genel anahtar ya da işaretli Pano maddesi değişince Magic yazım durunca yeniden çalışır.
+    Pano anahtarları geçicidir: hiçbir kayda yazılmaz. Tam arama Tam Brute-Force'tadır.
+  - **Puan:** anlam puanı İngilizce, Türkçe ya da bilinen biçimden (64 haneli hex, Bitcoin
+    adresi/WIF, bech32, URL, JSON, kod) en yükseğini alır. Eşiği geçenler **ADAYLAR**'da,
+    okunur ama eşiğin altında kalanlar **DİĞER OKUNUR ÇIKTILAR**'da listelenir; hiçbiri
+    silinmez. Puanın ipucunda dökümü, anahtarlı adayda `[anahtar: K · kaynak]` görünür.
+  - **Bütçe:** süre sınırı (varsayılan 3 sn) ve düğüm bütçesi ayrı sınırlardır; hangisi
+    önce dolarsa profil nedenini yazar ve şeritte **Bütçeyi 2× artır** çıkar. Bütçe, uç adım
+    ve anahtarlı katman ayarları parametre panelinin katlanmış **Gelişmiş** bölümündedir.
+  - **Adaydan sonraki adım:** bir aday seçilince Girdiye taşı / Pano'ya / Kopyala o adaya
+    uygulanır; puanına ya da «akış ›» işaretine tıklayınca **Çözüm akışı** açılır. Sağ tık
+    menüsünde ayrıca: **Bu adaydan Magic'e devam et** (sonuç yeni girdi olur; önceki zincir
+    çıktının üstünde görünür ve "Reçete olarak aç"ta birleşir), **Genel anahtar yap**,
+    **Pano'ya anahtar adayı olarak ekle**, **Bu adayı araca gönder** (zincir reçete olur,
+    seçilen araç son adımın altına eklenir).
+  - **Reçetede:** Magic düğümü düğüm bütçesiyle çalışır (sonuç makine yükünden bağımsız) ve
+    aynı girdi + ayar için önbellekten döner.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"
@@ -181,8 +204,9 @@ Ctrl+Z / Ctrl+Y geri al / yinele.
   (metin↔hex/ikili/sekizli/ondalık ve sayı↔sayı; `0x`/`0b`/`0o` önekleri).
 - **Analiz:** Otomatik analiz (Magic), frekans, Index of Coincidence,
   Shannon entropisi, Caesar brute-force, İngilizce χ² skoru.
-- **Kodlama:** Base64/32/16/58/45, ASCII85/Base85/Z85, İkili, Sekizli, Ondalık, URL,
-  HTML, Quoted-Printable, ROT13/47, Mors, Bacon, A1Z26.
+- **Kodlama:** Base64/32/16/58/45, Base36, Base62, ASCII85/Base85/Z85, İkili, Sekizli,
+  Ondalık, URL, HTML, Quoted-Printable, Sıkıştırma aç (gzip/zlib/bz2/deflate), ROT13/47,
+  Mors, Bacon, A1Z26.
 - **Klasik:** Caesar, Atbash, Affine, Vigenère, Beaufort, Autokey, Gronsfeld,
   basit yerine koyma, Rail Fence, sütun transpozisyonu, Scytale, Polybius,
   Bifid, Trifid, ADFGVX, Playfair, Four-square, Hill, Straddling checkerboard.
@@ -246,6 +270,8 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.crypto_toolbox"
 
 Taşınabilir kipte yalnız `CRYPTO_TOOLBOX_HOME` klasöründeki dosyaları silmeniz yeterlidir.
 
+
+Otomatik analizin anahtarlı katmanına giren Pano anahtarları geçicidir: toolParams'a ya da reçete kaydına yazılmaz; Magic'in diğer ayarları (derinlik, anahtar kaynağı, bütçe ve Gelişmiş ayarlar) son aracın parametreleriyle birlikte saklanır.
 ## Önceki sürümlerden farklar (kayıtlı reçeteleri etkileyebilir)
 
 - **AES/DES/3DES/Blowfish/CAST5 — CFB:** artık tam blok CFB. Eski "CFB" çıktısı için modu
@@ -291,6 +317,18 @@ Taşınabilir kipte yalnız `CRYPTO_TOOLBOX_HOME` klasöründeki dosyaları silm
   öncesi bu adımı çalıştırır.
 - **Magic raporunun altı (v1.29.0):** arayüzden adım eklenmez; eski reçetelerdeki böyle
   adımlar çalışmaya devam eder.
+- **Otomatik analiz (v1.30.0):**
+  - Tek-araç modunda Magic artık genel anahtara bağlıdır: genel anahtar açıksa anahtarlı
+    adaylar da görünür. Anahtar kaynağı parametre panelinden kapatılabilir.
+  - Anlamlı olmayan okunur çıktılar artık **DİĞER OKUNUR ÇIKTILAR** bölümünde listelenir;
+    daha önce aday listesinde görünen bazı satırlar oraya geçer.
+  - Eski reçetelerdeki Magic düğümleri bağsız kalır ve Pano anahtarlarını kullanmaz; yeni
+    eklenen Magic düğümü de varsayılan olarak yalnız kendi anahtar alanını kullanır.
+  - Reçetedeki Magic düğümleri düğüm bütçesiyle çalışır; çok uzun girdilerde rapor eski
+    sürümdekinden kısa olabilir.
+  - **Yeni araçlar** (Sıkıştırma aç, Base36, Base62) kullanan bir reçete v1.29.0 ya da daha
+    eski bir sürümde açılırsa bu adımlar **alt dallarıyla birlikte düşer**; böyle reçeteleri
+    eski sürümde açmayın.
 - Kayıtlı parametreler açılışta parametre türüne zorlanır ve alan aralığına kırpılır;
   artık var olmayan araçların düğümleri atlanır.
 

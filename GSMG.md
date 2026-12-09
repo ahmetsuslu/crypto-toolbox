@@ -54,8 +54,9 @@ Beaufort + straddling checkerboard, SHA-256 sayfa adresleme, Bifid + matrixsumli
    harf→rakam→bignum, a/b-ikili, **Süzme / ayrıştırma** (her N'inci karakter; iç içe
    geçmiş dizileri ayırma).
 4. **Metin & kriptanaliz:** frekans, Index of Coincidence, Shannon entropisi,
-   İngilizce χ² skoru, **Otomatik analiz (Magic)** (yalnız anahtarsız çözücü zincirleri;
-   anahtarlı denemeler Tam Brute-Force'tadır).
+   İngilizce χ² skoru, **Otomatik analiz (Magic)** (kodlama zincirleri, uç adımlar ve genel
+   anahtar ile işaretli Pano anahtarlarıyla hafif anahtarlı katman; tam arama Tam
+   Brute-Force'tadır).
 
 ## Dış araçlar (bu uygulamada yok — ayrı ortamda)
 
