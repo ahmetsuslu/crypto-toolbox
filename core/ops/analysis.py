@@ -562,6 +562,30 @@ STEP_SPECS = True
 #: Otomatik analiz (Magic) v1.30 puanlaması: anlam puanı (core/ops/scoring.py) ile `ranked`
 #: (meaning ≥ 0.45) ve `other` (okunur ama eşik altı) ayrımı. False → v1.29 davranışı.
 MAGIC_SCORING_V2 = True
+#: Otomatik analizin hafif anahtarlı katmanı (genel/alan anahtarı + işaretli Pano anahtarları).
+#: False → `key` alanı görünür kalır ama katman çalışmaz.
+MAGIC_KEYED = True
+
+#: Magic anahtar kaynağı seçenekleri (Param 'key_sources')
+KEY_SOURCES_OFF = "Kapalı"
+KEY_SOURCES_FIELD = "Yalnız anahtar alanı"
+KEY_SOURCES_PINNED = "Anahtar + işaretli Pano"
+#: Anahtarlı çıktıdan sonra bir tur daha denenen ucuz çözücüler
+_MAGIC_AFTER_KEYED = ("Base64", "Base16 / Hex", "Base58 (Bitcoin)")
+
+
+def _key_echo(text, key):
+    """Anahtar yankısı: çıktı büyük ölçüde anahtarın tekrarıysa (ör. tekrarlı girdiye Beaufort
+    'wrongwrong…') aday değildir. Harfe indirgenmiş küçük harf çıktıda anahtar ≥ yarısını
+    kaplıyorsa True; yalnız rakamdan oluşan anahtarda (Gronsfeld) aynı kural rakamlarla."""
+    k = "".join(c for c in key.lower() if c.isalpha())
+    L = "".join(c for c in text.lower() if c.isalpha())
+    if len(k) < 2:
+        k = "".join(c for c in key if c.isdigit())
+        L = "".join(c for c in text if c.isdigit())
+        if len(k) < 2:
+            return False
+    return bool(L) and L.count(k) * len(k) >= 0.5 * len(L)
 
 _DEFAULTS = {}      # araç adı → params() varsayılanları + eski davranış değerleri
 
@@ -707,8 +731,10 @@ class AutoAnalyzeOp(Operation):
     description = ("Girdiyi kodlama çözücülerinden geçirir ve her dalı (ara sonuç iyi "
                    "görünmese bile) sonraki adımda genişletir — derinlik 1–20. Kaydırmalı "
                    "şifreler (ROT13/Atbash/Caesar) ilk katmanda ve her zincirin son adımı "
-                   "olarak denenir. Anahtarlı şifreler burada denenmez (onlar Tam Brute-Force "
-                   "penceresindedir). Bir adayın puanına ya da satır sonundaki «akış ›» işaretine tıklayınca tüm akış açılır.")
+                   "olarak denenir. Anahtarlı şifreler genel anahtarla (ve işaretli Pano "
+                   "anahtarlarıyla) girdiye ve en umut verici birkaç ara sonuca hafifçe denenir; "
+                   "tam arama Tam Brute-Force penceresindedir. Bir adayın puanına ya da satır "
+                   "sonundaki «akış ›» işaretine tıklayınca tüm akış açılır.")
 
     def params(self):
         return [Param("depth", "Zincir derinliği (1–20)", "int", default=3,
@@ -717,10 +743,30 @@ class AutoAnalyzeOp(Operation):
                            "etmeksizin) bir sonraki katmanda genişletilir. Kaydırmalı şifreler "
                            "(ROT13/Atbash/Caesar) ilk katmanda tam, sonraki katmanlarda yalnız "
                            "zincirin son adımı olarak denenir. İyi sonuç 20. adımda çıkabilir. "
-                           "Yüksek derinlik yavaş olabilir (zaman bütçeli).")]
+                           "Yüksek derinlik yavaş olabilir (zaman bütçeli)."),
+                Param("key", "Anahtar (genel anahtarla bağlı)", "text", default="", role="key",
+                      help="Anahtarlı şifreler (Vigenère, Beaufort, Autokey, Playfair, Bifid, "
+                           "Gronsfeld, XOR, AES, OpenSSL) bu anahtarla girdiye ve en umut verici "
+                           "birkaç ara sonuca hafifçe denenir. Genel anahtar açıksa ona bağlıdır. "
+                           "Tam arama Tam Brute-Force penceresindedir."),
+                Param("key_sources", "Anahtarlı katman", "choice", default=KEY_SOURCES_PINNED,
+                      choices=[KEY_SOURCES_OFF, KEY_SOURCES_FIELD, KEY_SOURCES_PINNED],
+                      help="Kapalı: anahtarlı şifre denenmez. Yalnız anahtar alanı: yalnız "
+                           "yukarıdaki anahtar (ya da genel anahtar). Anahtar + işaretli Pano: "
+                           "ayrıca Pano'da 'anahtar adayı' işaretli maddeler (bunlar kayda "
+                           "girmez; o anki Pano'ya göre çalışır).")]
 
     #: Arayüz bu aracı arka plan iş parçacığında çalıştırır (gui/magic_worker.py).
     background = True
+    #: Arayüz etkin değerlere işaretli Pano anahtarlarını geçici `_pinned_keys` olarak ekler
+    #: (yalnız kopyaya; kalıcılığa ve reçete kaydına girmez).
+    accepts_pinned_keys = True
+    #: Kayıtta olmayan parametrelerin eski davranışı (v1.29 kaydı: anahtar yok).
+    #: `key_sources` bilinçli olarak burada YOK: tek-araç modunda eski kayıt yeni varsayılanı
+    #: ('Anahtar + işaretli Pano') alır; reçete düğümlerinde bkz. node_legacy_defaults.
+    legacy_defaults = {"key": ""}
+    #: Reçete DÜĞÜMÜ kaydında olmayan parametreler: eski düğümde Pano kanalı kapalı kalır.
+    node_legacy_defaults = {"key": "", "key_sources": KEY_SOURCES_FIELD}
 
     def run(self, data, p):
         return self._format(self._analyze(data, p))
@@ -780,7 +826,9 @@ class AutoAnalyzeOp(Operation):
                                   MEANING_MIN, sample as _sample)
             base_lang = _lang(_sample(s))
 
-        def record_v2(steps, text, is_shift=False, perm=False):
+        meaning_of = {}     # metin → anlam puanı (anahtarlı katman en iyi düğümleri seçer)
+
+        def record_v2(steps, text, is_shift=False, perm=False, extra_ok=True):
             """Aday kaydı (v2): anlam puanı ≥ eşik → ranked, okunur ama altında → other.
             Hiçbir okunur aday silinmez; yalnız kaydırmalı şifrenin İngilizce/Türkçe'ye
             dönüşmeyen çıktısı (her harf-metnine uygulanır) aday değildir."""
@@ -792,6 +840,7 @@ class AutoAnalyzeOp(Operation):
             if pr < 0.6:
                 return
             m = _meaning(text, perm)
+            meaning_of[text] = m
             if is_shift and m < max(MEANING_MIN, base_lang + 0.05):
                 return
             if pr < 0.8 and m < 0.3 and "\ufffd" in text:
@@ -845,8 +894,31 @@ class AutoAnalyzeOp(Operation):
         max_nodes = int(p.get("max_nodes", 20000))
         tb = p.get("time_budget", 3.0)
         time_budget = None if tb is None else float(tb)
+        # Anahtar havuzu (hafif anahtarlı katman): önce alan/genel anahtar, sonra işaretli Pano
+        # anahtarları (pano sırasıyla); sırayı koruyan tekilleştirme. Sayıya sınır yok, kapsamı
+        # bütçe belirler. Çıktılar havuza terfi ettirilmez (o, Tam Brute-Force'un işidir).
+        sources = str(p.get("key_sources", KEY_SOURCES_PINNED))
+        pool = []               # (anahtar, kaynak, etiket)
+        if v2 and MAGIC_KEYED and sources != KEY_SOURCES_OFF:
+            k0 = str(p.get("key") or "")
+            if k0.strip():
+                src0 = "global" if p.get("_key_source") == "global" else "field"
+                pool.append((k0, src0, "genel anahtar" if src0 == "global" else "anahtar alanı"))
+            if sources == KEY_SOURCES_PINNED:
+                for item in p.get("_pinned_keys") or ():
+                    try:
+                        kt, lab = item
+                    except (TypeError, ValueError):
+                        kt, lab = item, ""
+                    kt = str(kt)
+                    if kt.strip() and all(kt != q[0] for q in pool):
+                        pool.append((kt, "pinned", str(lab) or "Pano"))
+        top_n = max(1, int(p.get("top_n", 3)))
         # Süre bütçesi aramayı kapsar; girdi profili (480 KB'ta yarım saniyeyi bulabilir) dışarıda.
         t0 = time.monotonic()
+        # Anahtar varsa genişletme bütçenin %60'ını kullanır, kalanı anahtarlı katmanındır
+        expand_budget = (None if time_budget is None else
+                         (time_budget * 0.6 if pool and time_budget > 0 else time_budget))
         stop_reason = "done"
         last_progress = t0
 
@@ -874,6 +946,7 @@ class AutoAnalyzeOp(Operation):
         seen = {s}
         sweep = []
         frontier = [([], s)]  # (steps, text)
+        expanded = []         # genişletilen düğümler (adımlar, metin) — anahtarlı katman adayları
         for _level in range(depth):
             nxt = []
             for steps, text in frontier:
@@ -885,7 +958,7 @@ class AutoAnalyzeOp(Operation):
                         stop_reason = "user"
                     elif nodes >= max_nodes:
                         stop_reason = "nodes"
-                    elif time_budget is not None and (now - t0) > time_budget:
+                    elif expand_budget is not None and (now - t0) > expand_budget:
                         stop_reason = "time"
                     if stop_reason != "done":
                         truncated = True
@@ -914,6 +987,7 @@ class AutoAnalyzeOp(Operation):
                         continue        # uç adım: genişletilmez (seen'e de girmez)
                     seen.add(t2)
                     nxt.append((nsteps, t2))
+                    expanded.append((nsteps, t2))
                 if truncated:
                     break
             frontier = nxt
@@ -924,6 +998,81 @@ class AutoAnalyzeOp(Operation):
             if t and t not in seen:
                 spec = _decoder_spec("URL kodlama", None, s, t) if specs else None
                 record([_make_step("URL kodlama", "—", t, spec, s, spec_cache)], t)
+        key_pairs = [0, 0]      # [denenen, planlanan] anahtar × düğüm
+        if pool:
+            # Kök + anlam puanı en yüksek top_n genişletilmiş düğüm (eşitlikte az adımlı).
+            # Kaydırma çıktıları aday değildir: kaydırma + anahtarlı harf şifresi, başka anahtarlı
+            # aynı şifreye denktir ve düşük puanlı çöp kaydırmalar gerçek ara sonucu iterdi.
+            ranked_nodes = sorted((n for n in expanded if n[0][-1][0] not in _SHIFTS),
+                                  key=lambda st_t: (-meaning_of.get(st_t[1], 0.0), len(st_t[0])))
+            targets = [([], s)] + ranked_nodes[:top_n]
+            key_pairs[1] = len(targets) * len(pool)
+            ctx = _KeyedCtx()
+            after = [(n, f) for n, f in DECODERS if n in _MAGIC_AFTER_KEYED]
+            poll_long = poll_stop
+
+            def budget_left():
+                nonlocal stop_reason
+                if stop_reason == "user":
+                    return False
+                if should_stop and should_stop():
+                    stop_reason = "user"
+                    return False
+                if nodes >= max_nodes:
+                    stop_reason = "nodes"
+                    return False
+                if time_budget is not None and (time.monotonic() - t0) > time_budget:
+                    stop_reason = "time"
+                    return False
+                return True
+
+            for steps0, text0 in targets:
+                forms = _byte_forms(text0)
+                for key, ksrc, klab in pool:
+                    if not budget_left():
+                        break
+                    if key == text0:
+                        continue
+                    if progress and time.monotonic() - last_progress >= 0.25:
+                        last_progress = time.monotonic()
+                        progress(snapshot())
+                    key_pairs[0] += 1
+                    for nm, params, r, spec in _keyed_candidates(text0, key, ctx,
+                                                                 MAGIC_KEYED_FAMILIES, forms,
+                                                                 poll_long, origin=True):
+                        nodes += 1
+                        if not r or r == text0 or r in seen or _key_echo(r, key):
+                            continue
+                        if spec is not None:
+                            spec = (spec[0], spec[1], spec[2],
+                                    dict(spec[3] or {}, key_source=ksrc, key_label=klab))
+                        if not specs:
+                            spec = None
+                        kstep = _make_step(nm, params, r, spec, text0, spec_cache)
+                        ksteps = steps0 + [kstep]
+                        record(ksteps, r)
+                        # Anahtarlı çıktıdan sonra yalnız ucuz çözücülerden bir tur (art arda iki
+                        # anahtarlı adım yok; çift anahtarlı zincirler Tam Brute-Force'tadır)
+                        if _printable_ratio(r) < 0.6:
+                            continue
+                        for an, afn in after:
+                            nodes += 1
+                            r2 = _try_text(lambda afn=afn, r=r: afn(r))
+                            if not r2 or r2 == r or _key_echo(r2, key):
+                                continue
+                            p2 = _step_params(an, afn, r, r2)
+                            sp2 = _decoder_spec(an, afn, r, r2) if specs else None
+                            record(ksteps + [_make_step(an, p2, r2, sp2, r, spec_cache)], r2)
+                else:
+                    continue
+                break
+            if stop_reason != "done":
+                truncated = True
+            n_glob = sum(1 for q in pool if q[1] != "pinned")
+            profile.append(f"Anahtarlar: {len(pool)} (genel/alan {n_glob} + Pano "
+                           f"{len(pool) - n_glob}) · anahtar×düğüm {key_pairs[0]}/{key_pairs[1]}")
+            if len(pool) > n_glob:
+                profile.append("Pano anahtarları kullanıldı (kayda girmez)")
         if stop_reason == "user":
             profile.append(f"Durduruldu ({nodes} düğüm); sonuçlar o ana kadar bulunanlardır.")
         elif truncated:
@@ -942,7 +1091,9 @@ class AutoAnalyzeOp(Operation):
         # "brute" ve "top" eski tüketiciler için sabit durur: Magic aday listesini kırpmaz.
         st = {"empty": False, "profile": profile, "note": note,
               "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None,
-              "stats": {"nodes": nodes, "stop_reason": stop_reason}}
+              "stats": {"nodes": nodes, "stop_reason": stop_reason,
+                        "keys": [(k, src, lab) for k, src, lab in pool],
+                        "key_pairs": tuple(key_pairs)}}
         if v2:
             from .scoring import score_parts as _parts
             st["other"] = other_ranked

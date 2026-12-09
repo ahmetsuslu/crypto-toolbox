@@ -183,7 +183,9 @@ def tr_quad_score(text, K=6.0):
     x = (a - lo) / (hi - lo)
     L = sum(1 for ch in low if ch.isalpha())
     lf = (L + sum(map(str.isspace, low))) / max(1, len(low))
-    return max(0.0, min(1.0, x)) * lf * math.sqrt(lf)
+    # harf dışı karakter cezası İngilizce puandakinden sert (lf²): URL/yol benzeri metinlerin
+    # kaydırması Türkçe dörtlülere tesadüfen uyabiliyor
+    return max(0.0, min(1.0, x)) * lf * lf
 
 
 def tr_score(text):

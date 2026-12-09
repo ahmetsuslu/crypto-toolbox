@@ -77,6 +77,11 @@ def _step_key(step):
     kısaltılmış olabilir).
     """
     spec = step[3] if len(step) > 3 and isinstance(step[3], dict) else None
+    # Otomatik analizin anahtarlı adımı kullanıcının anahtarını (türetilmişse özeti değil) taşır
+    origin = spec.get("key_origin") if spec else None
+    if isinstance(origin, str) and origin:
+        derive = spec.get("derive")
+        return origin if derive in (None, "", "raw") else f"{origin} ({derive})"
     values = spec.get("values") if spec else None
     if isinstance(values, dict):
         for name in _SPEC_KEYS:

@@ -189,3 +189,176 @@ class ResponsivenessTest(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------- B4
+from core.ops.classical import VigenereOp  # noqa: E402
+
+PLAIN = "The quick meeting is moved to the north gate at noon tomorrow please bring the documents"
+UP = "".join(c for c in PLAIN.upper() if c.isalpha())
+VIG = VigenereOp().run(UP, {"direction": "Encode", "key": "LEMON"})
+
+
+class _Sync(unittest.TestCase):
+    """Senkron kipte (sonuç run_op'tan hemen sonra okunur) ana pencere."""
+
+    def setUp(self):
+        self.w = _env.make_window()
+        self.addCleanup(lambda: _env.close_window(self.w))
+
+    def magic(self):
+        self.w._select_tool_by_name(MAGIC)
+        _env.pump(20)
+
+    def set_global_key(self, key):
+        self.w.use_global_key.setChecked(True)
+        self.w.global_key.setText(key)
+        _env.pump(5)
+        self.w._key_timer.stop()
+        self.w._key_fire()            # gecikmeyi beklemeden (sahte saat)
+        _env.pump(5)
+
+    def first_candidate(self):
+        text = self.w.output.toPlainText()
+        return text.split("ADAYLAR", 1)[1] if "ADAYLAR" in text else ""
+
+
+class GlobalKeyTest(_Sync):
+    def test_global_key_runs_the_keyed_layer(self):
+        self.magic()
+        self.w.input.setPlainText(VIG)
+        _env.pump(5)
+        self.w.run_op()
+        self.assertNotIn(UP, self.first_candidate())
+        self.set_global_key("LEMON")
+        self.assertIn(UP, self.first_candidate().split("\n\n")[0])
+
+    def test_old_tool_params_record_still_gets_the_global_key(self):
+        import json
+        from gui.settings import settings
+        _env.close_window(self.w)
+        st = settings()
+        st.setValue("toolParams", json.dumps({MAGIC: {"depth": 5}}))
+        st.sync()
+        self.w = _env.make_window(fresh=False)
+        self.magic()
+        vals = self.w.params.values()
+        self.assertEqual(vals["depth"], 5)
+        self.assertEqual(vals["key_sources"], "Anahtar + işaretli Pano")
+        self.w.input.setPlainText(VIG)
+        _env.pump(5)
+        self.set_global_key("LEMON")
+        self.assertIn(UP, self.first_candidate().split("\n\n")[0])
+
+    def test_debounce_ten_keystrokes_run_once(self):
+        self.magic()
+        self.w.input.setPlainText(VIG)
+        _env.pump(5)
+        self.w.use_global_key.setChecked(True)
+        runs = []
+        orig = self.w.run_op
+        with mock.patch.object(self.w, "run_op", side_effect=lambda *a: (runs.append(1), orig())):
+            for ch in "LEMONLEMON":
+                self.w.global_key.setText(self.w.global_key.text() + ch)
+                _env.pump(1)
+            self.assertEqual(runs, [])           # yazarken hiç çalışmadı
+            _env.pump(self.w._LIVE_DELAY_MS + 150)
+        self.assertEqual(len(runs), 1)
+
+
+class PinnedKeysTest(_Sync):
+    def setUp(self):
+        super().setUp()
+        self.magic()
+        self.w.input.setPlainText(VIG)
+        _env.pump(5)
+        self.pb = self.w.pinboard
+        self.calls = []
+        self.w._key_timer.timeout.disconnect()
+        self.w._key_timer.timeout.connect(lambda: self.calls.append(self.w._key_pending))
+
+    def settle(self):
+        _env.pump(800)           # pano 300 ms + anahtar gecikmesi 200 ms (+ pay)
+
+    def test_marked_pin_feeds_magic_and_each_change_reruns_once(self):
+        it = self.pb.add_item("WRONG", key=True)
+        self.settle()
+        self.assertEqual(len(self.calls), 1, "işaretli madde ekleme")
+        good = self.pb.add_item("LEMON", note="bulmaca anahtarı", key=True)
+        self.settle()
+        self.assertEqual(len(self.calls), 2)
+        vals = self.w._effective_values(self.w.current_op, self.w.params.values(), True)
+        self.assertEqual(vals["_pinned_keys"], [("WRONG", "Pano #1"), ("LEMON", "bulmaca anahtarı")])
+        st = AutoAnalyzeOp().rich(VIG, vals)
+        self.assertEqual(st["ranked"][0][1][-1][2], UP)
+        spec = st["ranked"][0][1][-1][3]
+        self.assertEqual((spec["key_source"], spec["key_label"]), ("pinned", "bulmaca anahtarı"))
+        # not düzenleme, taşıma, işaret kaldırma, silme: her biri tam 1 kez
+        good.note.setPlainText("yeni not")
+        self.settle()
+        self.assertEqual(len(self.calls), 3, "not düzenleme")
+        self.pb.move_item(good, -1)
+        self.settle()
+        self.assertEqual(len(self.calls), 4, "taşıma")
+        it.set_key(False)
+        self.settle()
+        self.assertEqual(len(self.calls), 5, "işaret kaldırma")
+        # işaretsiz kartın düzenlenmesi tetiklemez
+        it.note.setPlainText("işaretsiz kartın notu")
+        self.settle()
+        self.assertEqual(len(self.calls), 5, "işaretsiz kart")
+        self.pb._remove(good)
+        self.settle()
+        self.assertEqual(len(self.calls), 6, "silme")
+
+    def test_field_only_source_ignores_the_pinboard(self):
+        self.pb.add_item("LEMON", key=True)
+        self.settle()
+        vals = dict(self.w.params.values(), key_sources="Yalnız anahtar alanı")
+        eff = self.w._effective_values(self.w.current_op, vals, True)
+        self.assertNotIn("_pinned_keys", eff)
+
+
+class PersistenceTest(_Sync):
+    def test_pinned_keys_never_reach_saved_records(self):
+        self.w.pinboard.add_item("LEMON", key=True)
+        _env.pump(400)
+        self.w._select_tool_by_name(MAGIC)
+        _env.pump(20)
+        self.w.input.setPlainText(VIG)
+        self.w.run_op()
+        self.w._add_to_recipe(MAGIC, as_child=False)
+        _env.pump(20)
+        node = self.w.recipe[-1]
+        self.assertEqual(node["values"]["key_sources"], "Yalnız anahtar alanı")
+        self.w._run_recipe()
+        self.assertNotIn("_pinned_keys", node["values"])
+        self.assertNotIn("_key_source", node["values"])
+        self.w._save_state()
+        st = self.w._settings()
+        for name in ("toolParams", "recipe"):
+            raw = self.w._text_value(st, name) or ""
+            self.assertNotIn("_pinned_keys", raw, name)
+            self.assertNotIn("_key_source", raw, name)
+
+    def test_unlinked_manual_key_is_remembered(self):
+        self.w._select_tool_by_name(MAGIC)
+        _env.pump(20)
+        self.w._key_unlinked.add(MAGIC)
+        self.w.params.set_values(dict(self.w.params.values(), key="ELLE"))
+        _env.close_window(self.w)
+        self.w = _env.make_window(fresh=False)
+        self.w._select_tool_by_name(MAGIC)
+        _env.pump(20)
+        self.assertEqual(self.w.params.values()["key"], "ELLE")
+
+
+class OldRecipeNodeTest(unittest.TestCase):
+    def test_old_magic_node_keeps_the_pinboard_off(self):
+        from gui import recipe_engine as engine
+        from core.ops import build_registry
+        reg = build_registry()
+        roots = engine.deserialize([{"op": MAGIC, "values": {"depth": 4}}], reg)
+        self.assertEqual(roots[0]["values"]["key_sources"], "Yalnız anahtar alanı")
+        self.assertEqual(roots[0]["values"]["key"], "")
+        self.assertFalse(roots[0]["key_linked"])

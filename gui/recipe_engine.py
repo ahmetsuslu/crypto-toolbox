@@ -169,6 +169,15 @@ def _des(d, parent, lookup):
     # değer yerine varsayılan kalır; kayıtta hiç bulunmayan parametre için aracın
     # bildirdiği eski davranış değeri geçerlidir (saved_values).
     merged = default_values(op)
+    saved = d.get("values") if isinstance(d.get("values"), dict) else {}
+    # Düğüme özgü eski davranış: kayıtta olmayan parametre (ör. Otomatik analizin Pano kanalı)
+    # eski düğümde kapalı kalır — tek-araç kaydından (legacy_defaults) farklı olabilir
+    try:
+        node_legacy = {k: v for k, v in getattr(op, "node_legacy_defaults", {}).items()
+                       if k not in saved}
+    except Exception:
+        node_legacy = {}
+    merged.update(compatible_values(op, node_legacy))
     merged.update(saved_values(op, d.get("values")))
     node = {"op": op, "values": merged, "input": "", "result": None, "error": False,
             "error_text": "", "children": [], "parent": parent}

@@ -1075,13 +1075,17 @@ class MagicDeadCodeTest(unittest.TestCase):
         enc = vig_enc(SECRET, "LEMON")
         op = AutoAnalyzeOp()
         plain = op._analyze(enc, {"depth": 2, "time_budget": 60})
-        hidden = op._analyze(enc, {"depth": 2, "time_budget": 60, "brute": True, "key": "LEMON",
+        hidden = op._analyze(enc, {"depth": 2, "time_budget": 60, "brute": True,
                                    "intensive": False, "top": 1})
         self.assertEqual(hidden["brute"], [])
         self.assertIsNone(hidden["top"])
         self.assertEqual(hidden["ranked"], plain["ranked"])
         self.assertEqual(hidden["sweep"], plain["sweep"])
         self.assertNotIn(SECRET, finals(hidden))
+        # v1.30: `key` artık etkili (hafif anahtarlı katman); ilk tur (sweep) değişmez
+        keyed = op._analyze(enc, {"depth": 2, "time_budget": 60, "key": "LEMON"})
+        self.assertEqual(keyed["sweep"], plain["sweep"])
+        self.assertEqual(finals(keyed)[0].upper().replace(" ", ""), SECRET.upper().replace(" ", ""))
 
     def test_result_keys_are_kept(self):
         for st in (magic(b64(PANGRAM)), AutoAnalyzeOp()._analyze("   ", {"depth": 3})):
@@ -1100,9 +1104,11 @@ class MagicDeadCodeTest(unittest.TestCase):
 
     def test_params_and_description_match_the_behaviour(self):
         op = AutoAnalyzeOp()
-        self.assertEqual([p.name for p in op.params()], ["depth"])
+        # v1.30: anahtar alanı (genel anahtarla bağlı) ve anahtarlı katmanın kaynağı
+        self.assertEqual([p.name for p in op.params()], ["depth", "key", "key_sources"])
         self.assertIn("Tam Brute-Force", op.description)
         self.assertIn("Anahtarlı", op.description)
+        self.assertNotIn("denenmez", op.description)
 
 
 # --------------------------------------------------------------------------- #

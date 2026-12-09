@@ -1950,8 +1950,24 @@ class MainWindow(QMainWindow):
         pb.send_to_field.connect(self._pin_to_field)
         pb.item_removed.connect(self._on_pin_removed)
         pb.counts_changed.connect(self._on_pin_counts)
+        pb.keys_changed.connect(self._on_pin_keys_changed)
         pb.set_field_provider(self._text_fields)
         self._apply_pin_fonts()
+
+    def _on_pin_keys_changed(self):
+        """İşaretli Pano anahtarları değişti: Pano kaynağını kullanan Otomatik analiz (tek araç
+        ya da reçete düğümü) yazım durunca bir kez yeniden çalışır."""
+        def uses(op, values):
+            return (getattr(op, "accepts_pinned_keys", False)
+                    and str((values or {}).get("key_sources", "")).startswith("Anahtar + "))
+        tool = (self.current_op is not None and not isinstance(self.current_step, dict)
+                and uses(self.current_op, self.params.values()))
+        tree = any(uses(n["op"], n["values"]) for n in engine.walk(self.recipe))
+        if not (tool or tree):
+            return
+        run_tool, run_tree = self._key_pending
+        self._key_pending = (run_tool or tool, run_tree or tree)
+        self._key_timer.start()
 
     def _text_fields(self):
         """"Alana gönder…" listesi: formda o an GÖRÜNEN metin parametreleri [(etiket, ad)]."""
@@ -3524,6 +3540,10 @@ class MainWindow(QMainWindow):
         _effective_values ile çözülür."""
         node = engine.new_node(op, parent)
         node["key_linked"] = key_param(op) is not None
+        if getattr(op, "accepts_pinned_keys", False):
+            # Yeni reçete düğümü yalnız kendi anahtarını kullanır: kayıtlı reçete, o anki
+            # Pano'ya bağlı olmadan tekrarlanabilir kalsın (Pano kaynağı elle seçilebilir)
+            node["values"]["key_sources"] = "Yalnız anahtar alanı"
         return node
 
     @staticmethod
@@ -3548,6 +3568,7 @@ class MainWindow(QMainWindow):
         if parent is not None and self._is_report(parent["op"]):
             self._say(self._REPORT_TIP, "warn")
             return
+        from_caller = values is not None
         if values is None:
             if (self.current_op is op and not isinstance(self.current_step, dict)):
                 values = self.params.values()
@@ -3560,7 +3581,12 @@ class MainWindow(QMainWindow):
         self._record(f"«{op.name}» eklendi")
         node = self._new_node(op, parent)
         if isinstance(values, dict):
+            pick = node["values"].get("key_sources")
             node["values"].update(self._compatible_values(op, values))
+            if pick is not None and not from_caller:
+                # Yeni Otomatik analiz düğümü Pano'yu kullanmaz (tekrarlanabilir reçete); tek-araç
+                # panelindeki / son kayıttaki kaynak seçimi düğüme taşınmaz
+                node["values"]["key_sources"] = pick
         if linked is not None:
             node["key_linked"] = bool(linked) and key_param(op) is not None
         if parent is None:
@@ -4947,6 +4973,17 @@ class MainWindow(QMainWindow):
         anahtar parametresine (core.operation.key_param) genel anahtar yazılmış KOPYA; değilse
         değerlerin kendisi. Saklı değerler hiçbir zaman değişmez."""
         gkey = self._global_key_value()
+        if getattr(op, "accepts_pinned_keys", False):
+            # Otomatik analiz: her zaman KOPYA; genel anahtarın kaynağı ve (seçiliyse) işaretli
+            # Pano anahtarları yalnız bu kopyaya yazılır (kalıcılığa / reçete kaydına girmez)
+            out = dict(values)
+            kname = key_param(op)
+            if linked and gkey is not None and kname is not None:
+                out[kname] = gkey
+                out["_key_source"] = "global"
+            if str(values.get("key_sources", "")).startswith("Anahtar + "):
+                out["_pinned_keys"] = self.pinboard.key_entries()
+            return out
         if not linked or gkey is None:
             return values
         kname = key_param(op)

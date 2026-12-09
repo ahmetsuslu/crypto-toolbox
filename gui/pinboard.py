@@ -435,6 +435,9 @@ class PinboardPanel(QWidget):
     item_removed = Signal(dict)
     #: (toplam madde, anahtar adayı) — ekleme / silme / işaret değişiminde
     counts_changed = Signal(int, int)
+    #: İşaretli anahtar adaylarının listesi (metin, etiket, SIRA) değişti — 300 ms gecikmeyle,
+    #: yalnız gerçekten değiştiyse (işaretsiz kartın düzenlenmesi tetiklemez)
+    keys_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -449,6 +452,12 @@ class PinboardPanel(QWidget):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(500)
         self._save_timer.timeout.connect(self.save)
+        # Anahtar adayları değişimi: düzenleme/taşıma/işaret sonrası bir kez denetlenir
+        self._keys_digest = ()
+        self._keys_timer = QTimer(self)
+        self._keys_timer.setSingleShot(True)
+        self._keys_timer.setInterval(300)
+        self._keys_timer.timeout.connect(self._check_keys)
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.flush)
@@ -547,6 +556,7 @@ class PinboardPanel(QWidget):
         item = PinnedItem(text, note, key=key)
         item.removed.connect(self._remove)
         item.edited.connect(self._save_timer.start)
+        item.edited.connect(self._keys_timer.start)
         item.to_input.connect(self.send_to_input)
         item.to_global_key.connect(self.send_to_global_key)
         item.key_toggled.connect(self._on_key_toggled)
@@ -603,6 +613,7 @@ class PinboardPanel(QWidget):
         self.items.insert(new, self.items.pop(old))
         self.vbox.removeWidget(item)
         self.vbox.insertWidget(new, item)
+        self._keys_timer.start()
         self.save()
         self.scroll.ensureWidgetVisible(item)
         return True
@@ -615,11 +626,28 @@ class PinboardPanel(QWidget):
         """'anahtar adayı' işaretli ve boş olmayan maddelerin metinleri (pano sırasıyla)."""
         return [it.text for it in self.items if it.key and it.text.strip()]
 
+    def key_entries(self) -> list[tuple[str, str]]:
+        """İşaretli anahtar adayları (metin, etiket) pano sırasıyla. Etiket kartın notudur;
+        not boşsa "Pano #n" (n = kartın panodaki 1'den başlayan sırası)."""
+        out = []
+        for i, it in enumerate(self.items, 1):
+            if it.key and it.text.strip():
+                note = it.note.toPlainText().strip()
+                out.append((it.text, note or f"Pano #{i}"))
+        return out
+
+    def _check_keys(self):
+        now = tuple(self.key_entries())
+        if now != self._keys_digest:
+            self._keys_digest = now
+            self.keys_changed.emit()
+
     def counts(self) -> tuple[int, int]:
         """(toplam madde, anahtar adayı)."""
         return len(self.items), len(self.key_texts())
 
     def _refresh_counts(self):
+        self._keys_timer.start()        # ekleme / silme / işaret: anahtar listesi denetlenir
         self.hint.setHidden(bool(self.items))
         now = self.counts()
         if now != self._last_counts:
