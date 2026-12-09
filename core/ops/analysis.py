@@ -719,15 +719,22 @@ class AutoAnalyzeOp(Operation):
                            "zincirin son adımı olarak denenir. İyi sonuç 20. adımda çıkabilir. "
                            "Yüksek derinlik yavaş olabilir (zaman bütçeli).")]
 
+    #: Arayüz bu aracı arka plan iş parçacığında çalıştırır (gui/magic_worker.py).
+    background = True
+
     def run(self, data, p):
         return self._format(self._analyze(data, p))
 
-    def rich(self, data, p):
-        """GUI için yapısal sonuç: her aday adım-adım (algoritma, parametre, sonuç)."""
-        return self._analyze(data, p)
+    def rich(self, data, p, should_stop=None, progress=None):
+        """GUI için yapısal sonuç: her aday adım-adım (algoritma, parametre, sonuç).
 
-    def _analyze(self, data, p):
-        t0 = time.monotonic()   # zaman bütçesi tüm analizi (profil + ilk tur dahil) kapsar
+        should_stop(): True dönerse arama adımlar arasında (uzun Caesar'da adımın içinde de)
+        durur ve o ana kadarki sonuç `stats.stop_reason = "user"` ile döner.
+        progress(anlık): arama sürerken en çok ~250 ms'de bir çağrılır; anlık görüntü
+        {"nodes", "elapsed", "ranked_total", "other_total", "ranked"} (ilk 50 aday, skora göre)."""
+        return self._analyze(data, p, should_stop, progress)
+
+    def _analyze(self, data, p, should_stop=None, progress=None):
         s = data.strip()
         if not s:
             return {"empty": True, "profile": [], "note": "", "ranked": [], "brute": [],
@@ -833,8 +840,26 @@ class AutoAnalyzeOp(Operation):
 
         depth = max(1, min(20, int(p["depth"])))
         # Arayüzde olmayan ayarlar (varsayılanlarıyla çalışır): düğüm ve süre bütçesi.
+        # time_budget=None: süre sınırı yok (tekrarlanabilir kip; iç API, bench ve testler).
+        # time_budget<=0: bütçe baştan dolu (yalnız ilk tur bile taranmaz).
         max_nodes = int(p.get("max_nodes", 20000))
-        time_budget = float(p.get("time_budget", 3.0))
+        tb = p.get("time_budget", 3.0)
+        time_budget = None if tb is None else float(tb)
+        # Süre bütçesi aramayı kapsar; girdi profili (480 KB'ta yarım saniyeyi bulabilir) dışarıda.
+        t0 = time.monotonic()
+        stop_reason = "done"
+        last_progress = t0
+
+        def snapshot():
+            ranked_now = sorted([(sc, st) for _t, (st, sc) in best.items()],
+                                key=lambda x: (-x[0], len(x[1])))
+            return {"nodes": nodes, "elapsed": time.monotonic() - t0,
+                    "ranked_total": len(ranked_now), "other_total": len(other),
+                    "ranked": ranked_now[:50]}
+
+        def poll_stop():
+            """Uzun adımların içinde yoklanan durdurma (yalnız kullanıcı)."""
+            return bool(should_stop and should_stop())
 
         # Permütasyon araması: her katmanda çözücüler, her dal (iyi/kötü ayırt
         # etmeksizin) genişletilir. Kaydırmalı şifreler (ROT13/Atbash/Caesar) 1. katmanda
@@ -855,11 +880,27 @@ class AutoAnalyzeOp(Operation):
                 if not text:
                     continue
                 for name, fn in DECODERS:
-                    if nodes >= max_nodes or (time.monotonic() - t0) > time_budget:
+                    now = time.monotonic()
+                    if should_stop and should_stop():
+                        stop_reason = "user"
+                    elif nodes >= max_nodes:
+                        stop_reason = "nodes"
+                    elif time_budget is not None and (now - t0) > time_budget:
+                        stop_reason = "time"
+                    if stop_reason != "done":
                         truncated = True
                         break
+                    if progress and now - last_progress >= 0.25:
+                        last_progress = now
+                        progress(snapshot())
                     nodes += 1
-                    t2 = _try_text(lambda fn=fn, text=text: fn(text))
+                    if fn is _dec_caesar:     # uzun metinde kaydırmalar arasında durdurma yoklanır
+                        t2 = _try_text(lambda text=text: _dec_caesar(text, poll_stop))
+                        if t2 is not None and poll_stop():
+                            stop_reason, truncated = "user", True
+                            break
+                    else:
+                        t2 = _try_text(lambda fn=fn, text=text: fn(text))
                     params = _step_params(name, fn, text, t2)
                     if _level == 0:
                         sweep.append((_labeled(name, params), t2))
@@ -883,7 +924,9 @@ class AutoAnalyzeOp(Operation):
             if t and t not in seen:
                 spec = _decoder_spec("URL kodlama", None, s, t) if specs else None
                 record([_make_step("URL kodlama", "—", t, spec, s, spec_cache)], t)
-        if truncated:
+        if stop_reason == "user":
+            profile.append(f"Durduruldu ({nodes} düğüm); sonuçlar o ana kadar bulunanlardır.")
+        elif truncated:
             profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm); derinlik tam taranamadı — "
                            f"süreyi/derinliği artırabilirsiniz.")
 
@@ -898,7 +941,8 @@ class AutoAnalyzeOp(Operation):
                 if base_en >= 0.5 else "")
         # "brute" ve "top" eski tüketiciler için sabit durur: Magic aday listesini kırpmaz.
         st = {"empty": False, "profile": profile, "note": note,
-              "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None}
+              "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None,
+              "stats": {"nodes": nodes, "stop_reason": stop_reason}}
         if v2:
             from .scoring import score_parts as _parts
             st["other"] = other_ranked

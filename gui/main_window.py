@@ -49,6 +49,7 @@ from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
 from .flow import FlowDialog
+from .magic_worker import MagicWorker, MagicStrip, stop_worker
 
 
 # ★ GSMG — favori araçların İLK varsayılan listesi. Kullanıcı ağaçta sağ-tıkla
@@ -976,6 +977,16 @@ class MainWindow(QMainWindow):
         self._live_timer.setSingleShot(True)
         self._live_timer.setInterval(self._LIVE_DELAY_MS)
         self._live_timer.timeout.connect(self._live_fire)
+        # Arka planda çalışan araç (Otomatik analiz): nesil sayacı ve genel anahtar gecikmesi.
+        # Anahtar yazılırken her tuşta değil, yazım durunca bir kez (_LIVE_DELAY_MS) çalışır.
+        self._magic_gen = 0
+        self._magic_worker = None
+        self._magic_ctx = None        # (nesil, araç, girdi metni) — sonuç bayatsa atılır
+        self._key_timer = QTimer(self)
+        self._key_timer.setSingleShot(True)
+        self._key_timer.setInterval(self._LIVE_DELAY_MS)
+        self._key_timer.timeout.connect(self._key_fire)
+        self._key_pending = (False, False)  # (tek araç yeniden çalışsın, reçete yeniden çalışsın)
         # Girdi/çıktı istatistikleri de her değişimde değil, değişim durunca bir kez sayılır
         # (çıktı parça parça yazılırken her parçada tüm metni saymak render'ı O(n²) yapar)
         self._in_stats_timer = QTimer(self)
@@ -1323,6 +1334,8 @@ class MainWindow(QMainWindow):
         self._set_label(self.out_stats, "boş")
         # Hata çıktı DEĞİLDİR: şeridin hemen altındaki bantta durur, çıktı boş kalır
         self.error_band = out_box.add(ErrorBand())
+        self.magic_strip = out_box.add(MagicStrip())
+        self.magic_strip.stop_requested.connect(self._stop_magic)
         self.find_bar = out_box.add(FindBar(self.output))
         self._watch_find_navigation()
         out_box.add(self.output, 1)
@@ -2882,6 +2895,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self._save_state()
         self._shutdown_brute()      # çalışan arama pencereyle birlikte yok edilmesin
+        self._magic_gen += 1        # gelecek sonuçlar atılır
+        stop_worker(self._magic_worker, 200)
+        self._magic_worker = None
         self._close_helpers()
         super().closeEvent(e)
 
@@ -5078,16 +5094,125 @@ class MainWindow(QMainWindow):
                            for n in engine.walk(self.recipe))
         if isinstance(self.current_step, dict):
             if linked_steps:
-                self._run_recipe()
+                if any(n.get("key_linked") and getattr(n["op"], "background", False)
+                       for n in engine.walk(self.recipe)):
+                    self._key_pending = (False, True)
+                    self._key_timer.start()     # Magic düğümlü reçete: yazım durunca bir kez
+                else:
+                    self._run_recipe()
             return
         tool = self.current_op is not None and self._tool_linked(self.current_op) \
             and key_param(self.current_op) is not None
-        if tool:
+        bg_tool = tool and getattr(self.current_op, "background", False)
+        bg_steps = linked_steps and any(
+            n.get("key_linked") and getattr(n["op"], "background", False)
+            and key_param(n["op"]) is not None for n in engine.walk(self.recipe))
+        if bg_tool or bg_steps:
+            # Arka plan aracı (Otomatik analiz) anahtar her tuşta değil, yazım durunca çalışır
+            run_tool, run_tree = self._key_pending
+            self._key_pending = (run_tool or bg_tool, run_tree or bg_steps)
+            self._key_timer.start()
+        if tool and not bg_tool:
             self._auto_run()
-        if linked_steps:
+        if linked_steps and not bg_steps:
             self._run_recipe(update_output=self._output_is_recipe())
-        else:
+        elif not linked_steps:
             self._update_tree_labels()
+
+    def _key_fire(self):
+        """Genel anahtar gecikmesinin hedefi: bekleyen tek araç / reçete çalıştırması."""
+        run_tool, run_tree = self._key_pending
+        self._key_pending = (False, False)
+        if isinstance(self.current_step, dict):
+            if run_tree:
+                self._run_recipe()
+            return
+        if run_tool and self.current_op is not None:
+            self._auto_run()
+        if run_tree:
+            self._run_recipe(update_output=self._output_is_recipe())
+
+    # ------------------------------------------------- Otomatik analiz (arka plan)
+    @staticmethod
+    def _magic_sync():
+        """Test kancası: CRYPTO_TOOLBOX_MAGIC_SYNC=1 iken arka plan aracı ana iş parçacığında çalışır."""
+        return os.environ.get("CRYPTO_TOOLBOX_MAGIC_SYNC") == "1"
+
+    def _start_magic(self, op, text, vals):
+        """Arka plan aracını yeni nesille başlatır; önceki nesil durdurulur ve sonucu atılır."""
+        self._magic_gen += 1
+        gen = self._magic_gen
+        old = self._magic_worker
+        if old is not None:
+            stop_worker(old, 0)         # beklemeden: sonucu nesil denetimiyle atılır
+        self._magic_ctx = (gen, op, text)
+        worker = MagicWorker(gen, type(op)(), text, vals, self)
+        worker.progress.connect(self._on_magic_progress)
+        worker.done.connect(self._on_magic_done)
+        self._magic_worker = worker
+        self.magic_strip.set_running(f"Taranıyor · {_display_name(op.name)} …")
+        if self.output.toPlainText():
+            self.out_box.header.set_badge("güncelleniyor", "link")
+        worker.start()
+
+    def _stop_magic(self):
+        """Şeritteki Durdur: arama o ana kadarki sonuçla biter (sonuç yine yazılır)."""
+        if self._magic_worker is not None:
+            self._magic_worker.requestInterruption()
+            self.magic_strip.stop_btn.setEnabled(False)
+
+    def _on_magic_progress(self, gen, snap):
+        if gen != self._magic_gen or not self.magic_strip.is_running():
+            return
+        n = snap.get("ranked_total", 0)
+        part = snap.get("ranked") or []
+        more = f" ({len(part)} gösteriliyor, toplam {n})" if n > len(part) else ""
+        self.magic_strip.set_running(
+            f"Taranıyor · {snap.get('nodes', 0)} düğüm · {snap.get('elapsed', 0.0):.1f} sn · "
+            f"{n} aday{more}")
+        if part:
+            # Ara görüntü: o ana kadarki en iyi adaylar (bitişte tam liste yazılır)
+            ctx = self._magic_ctx
+            self.output.set_magic({"empty": False, "input": ctx[2] if ctx else "",
+                                   "profile": [f"Taranıyor… ara sonuç: {snap.get('nodes', 0)} düğüm"
+                                               f"{more or f' ({n} aday)'}"],
+                                   "note": "", "ranked": part, "brute": [], "sweep": [],
+                                   "top": None})
+
+    def _on_magic_done(self, gen, st):
+        if gen != self._magic_gen:
+            return                       # eski nesil: yeni bir çalışma başladı
+        ctx = self._magic_ctx
+        self._magic_worker = None
+        self._magic_ctx = None
+        self.out_box.header.set_badge(self._STALE_BADGE if self._stale else None, "warn")
+        # Sonuç geldiğinde araç ya da girdi değiştiyse yazılmaz (yeni çalışma zaten başlamıştır)
+        if (ctx is None or self.current_op is not ctx[1] or isinstance(self.current_step, dict)
+                or self.input.toPlainText() != ctx[2]):
+            self.magic_strip.set_finished("")
+            return
+        if "error" in st:
+            self.magic_strip.set_finished("")
+            self._show_error(st["error"])
+            self._say(f"✖ {st['error']}", "err")
+            return
+        reason = (st.get("stats") or {}).get("stop_reason", "done")
+        n = len(st.get("ranked", []))
+        self.magic_strip.set_finished({"user": f"Durduruldu: {n} aday (o ana kadar)",
+                                       "time": f"Bütçe doldu (süre): {n} aday",
+                                       "nodes": f"Bütçe doldu (düğüm): {n} aday"}.get(reason, ""))
+        self._show_magic(ctx[1], st)
+
+    def _show_magic(self, op, st):
+        self.error_band.clear()
+        self._set_stale(False)
+        self.output.set_magic(st)
+        self._sync_error_view()
+        n = len(st.get("ranked", [])) + len(st.get("brute", []))
+        m = len(st.get("other") or [])
+        self._say(f"✔ {_display_name(op.name)} · {n} {strings.ADAY}"
+                  + (f" · {m} diğer okunur çıktı" if m else ""))
+        self.params.clear_invalid()
 
     def _set_global_key_from_pin(self, text):
         # İki ayrı sinyal (onay kutusu + metin) yerine anahtarı tek seferde uygula
@@ -5160,14 +5285,12 @@ class MainWindow(QMainWindow):
         vals = self._effective_values(op, self.params.values(), self._tool_linked(op))
         text = self.input.toPlainText()
         try:
+            if getattr(op, "background", False) and not self._magic_sync():
+                self._start_magic(op, text, vals)
+                return
             if hasattr(op, "rich"):
-                st = op.rich(text, vals)
-                self.error_band.clear()
-                self._set_stale(False)
-                self.output.set_magic(st)
-                self._sync_error_view()
-                n = len(st.get("ranked", [])) + len(st.get("brute", []))
-                self._say(f"✔ {_display_name(op.name)} · {n} {strings.ADAY}")
+                self._show_magic(op, op.rich(text, vals))
+                return
             elif self._binary_auto(op, vals):
                 result = op.run(text, vals)
                 n = self._show_binary_candidates(op, text, vals, result)

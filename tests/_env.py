@@ -44,6 +44,9 @@ if not REAL and _FONTS.is_dir():
 HOME = Path(tempfile.mkdtemp(prefix="ctb_test_"))
 os.environ["CRYPTO_TOOLBOX_HOME"] = str(HOME)
 os.environ["CRYPTO_TOOLBOX_NO_UPDATE"] = "1"
+# Mevcut arayüz testleri Otomatik analizin sonucunu run_op'tan hemen sonra okur: test sürecinde
+# Magic ana iş parçacığında (senkron) çalışır. İşçiyi sınayan testler bunu kapatır.
+os.environ.setdefault("CRYPTO_TOOLBOX_MAGIC_SYNC", "1")
 atexit.register(lambda: shutil.rmtree(HOME, ignore_errors=True))
 
 _app = None
