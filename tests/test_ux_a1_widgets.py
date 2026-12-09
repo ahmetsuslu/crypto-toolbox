@@ -152,7 +152,7 @@ class RichCandidateLineTest(_RichBase):
         self.assertNotIn("akış ›\n", plain)
         self.assertIn("\n  [ 85.0%] Base64 → ROT13:  ara sonuc⏎ikinci  →  hello world final\n", plain)
         self.assertEqual(plain, self.ro.toPlainText().replace("   akış ›\n", "\n"))
-        self.assertIn(f"OLASI ÇÖZÜMLER (1 aday · {HINT})", plain)
+        self.assertIn(f"ADAYLAR (1 aday · {HINT})", plain)
         self.assertIn(f"DİĞER OKUNUR ÇIKTILAR (1 aday · {HINT})", plain)
 
     def test_magic_document_has_no_underline(self):                  # K2
@@ -179,11 +179,11 @@ class RichCandidateLineTest(_RichBase):
             return self._fmt_at(i), self._fmt_at(text.index(HINT, j))
 
         self._magic()
-        m_title, m_hint = parts(self.ro.toPlainText(), "OLASI ÇÖZÜMLER")
+        m_title, m_hint = parts(self.ro.toPlainText(), "ADAYLAR")
         self.ro.set_brute_results(_brute_res([(0.9, [("ROT13", "", "candidate")])],
                                              [(0.3, [("Hex", "", "other")])]))
         text = self.ro.toPlainText()
-        for title in ("OLASI ÇÖZÜMLER", "DİĞER OKUNUR ÇIKTILAR"):
+        for title in ("ADAYLAR", "DİĞER OKUNUR ÇIKTILAR"):
             b_title, b_hint = parts(text, title)
             with self.subTest(title=title):
                 self.assertTrue(b_title.font().bold())
@@ -193,7 +193,7 @@ class RichCandidateLineTest(_RichBase):
         self.assertTrue(m_title.font().bold())
         # filtreli başlıkta da aynı: "— filtre: '…'" kalın, parantez içi normal
         self.ro.set_brute_results(self.ro._brute[0], "cand")
-        b_title, b_hint = parts(self.ro.toPlainText(), "OLASI ÇÖZÜMLER — filtre: 'cand'")
+        b_title, b_hint = parts(self.ro.toPlainText(), "ADAYLAR — filtre: 'cand'")
         self.assertTrue(b_title.font().bold())
         self.assertFalse(b_hint.font().bold())
 

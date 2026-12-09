@@ -52,15 +52,19 @@ class _Base(unittest.TestCase):
         return op.run(text, vals)
 
     def plus(self, name):
-        """Araç ağacındaki (kategori grubundaki) '+' düğmesi."""
-        for i in range(self.w.tree.topLevelItemCount()):
-            top = self.w.tree.topLevelItem(i)
-            if top.data(0, Qt.UserRole + 1):
-                continue
-            for j in range(top.childCount()):
-                if top.child(j).data(0, Qt.UserRole) == name:
-                    return self.w.tree.itemWidget(top.child(j), 1)
-        raise AssertionError(name)
+        """Araç listesindeki '+' (UX planı Aşama 7: çizilen `+`, PlusDelegate): ipucu ve tık.
+        Tık delegate'in sinyaliyle verilir (gerçek fare tıkı test_ux_v129'da)."""
+        if self.w.registry.get(name) is None:
+            raise AssertionError(name)
+        w = self.w
+
+        class _Plus:
+            def toolTip(self):
+                return w._plus.tip
+
+            def click(self):
+                w._plus.add_requested.emit(name)
+        return _Plus()
 
     def show(self):
         _env.show_hidden(self.w, 150)
@@ -91,7 +95,7 @@ class OutputOwnershipTest(_Base):
         self.assertEqual(self.w.out_box.title(), "Çıktı — Base64")
         expect = self.run_tool("Vigenère", "SEVMTE8=")
         self.assertEqual(root["result"], expect, "reçete yine hesaplanır")
-        self.assertIn(expect[:10], self.w._item_for[id(root)].text(0), "kök etiketi güncellenir")
+        self.assertIn(expect[:10], self.w._item_for[id(root)].text(1), "kök etiketi güncellenir")
 
     def test_refresh_in_tool_mode_updates_labels_only(self):
         self.w.input.setPlainText("Hello")
@@ -102,7 +106,7 @@ class OutputOwnershipTest(_Base):
         _env.pump(20)
         self.assertEqual(self.w.output.toPlainText(), "Uryyb", "çıktı ROT13'e ait kalır")
         self.assertEqual(root["result"], "Svool")
-        self.assertIn("Svool", self.w._item_for[id(root)].text(0))
+        self.assertIn("Svool", self.w._item_for[id(root)].text(1))
         self.assertEqual(self.msg(), "Reçete: 1 adım")
 
     def test_run_action_runs_recipe_in_step_mode_and_tool_in_tool_mode(self):
@@ -296,7 +300,8 @@ class ContextBarTest(_Base):
 
     def test_narrow_labels_show_cut_mark(self):
         self.show()
-        self.chain(["★ Otomatik analiz (Magic)", "Base58 (Bitcoin)"])
+        # UX planı Aşama 8: rapor (Magic) uç adımdır; uzun adlı başka bir araç
+        self.chain(["İkili dizi → metin (çok yönlü)", "Base58 (Bitcoin)"])
         box = self.w.in_box
         full = box.title()
         self.assertTrue(full.startswith("Girdi (salt okunur) ← «"), "kilit uyarısı başta")

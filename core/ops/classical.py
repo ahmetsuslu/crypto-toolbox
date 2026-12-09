@@ -777,7 +777,7 @@ class StraddlingCheckerboardOp(Operation):
                     help="Tablo hücreleri sırayla: üst satırın 8 dolu sütunu, sonra 1. ve 2. boş "
                          "sütun rakamının satırları (10'ar hücre). Eksik harfler alfabe sırasıyla "
                          "eklenir. '.' ve '/' yazıldığı yerde kalır (ör. "
-                         "'FUBCDORA.LETHINGKYMVPS/JQZXW', boş sütunlar 1 ve 4).")
+                         "'ETAONRISBCDFGHJKLMPQUVWXYZ./', boş sütunlar 2 ve 6).")
         b1 = Param("blank1", "1. boş sütun (0-9)", "int", default=2, minimum=0, maximum=9)
         b2 = Param("blank2", "2. boş sütun (0-9)", "int", default=6, minimum=0, maximum=9)
         board = Param("board", "Tablo (satır satır; doluysa anahtar ve boş sütunlar kullanılmaz)",

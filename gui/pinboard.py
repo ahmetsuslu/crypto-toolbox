@@ -458,7 +458,7 @@ class PinboardPanel(QWidget):
         outer.setSpacing(4)
 
         # Yalnız pano boşken görünür
-        self.hint = QLabel("Seçili metni buraya sürükleyin\nveya 📌 Panoya butonunu kullanın.")
+        self.hint = QLabel("Seçili metni buraya sürükleyin\nya da Girdi/Çıktı şeritlerindeki «Pano'ya» düğmesini kullanın.")
         self.hint.setWordWrap(True)
         outer.addWidget(self.hint)
 

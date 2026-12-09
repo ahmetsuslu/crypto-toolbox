@@ -209,7 +209,7 @@ class CandidateSelectionTest(_Base):
         self._magic()
         self._click(self._at("hello world final"))
         self.assertIsNotNone(self.ro.selected_candidate())
-        for where in ("GİRDİ PROFİLİ", "OLASI ÇÖZÜMLER", "Not: bir not", "İLK TUR"):
+        for where in ("GİRDİ PROFİLİ", "ADAYLAR", "Not: bir not", "İLK TUR"):
             with self.subTest(where=where):
                 self._click(self._at("hello world final"))
                 n = len(self.sel_events)

@@ -916,6 +916,9 @@ class LinkCarryTest(_Base):
         # bağlı adım, bağsız araç: "Tek araca dön" bağlı açar
         self.w.params.key_link_toggled.emit(False)
         self.assertIn("Vigenère", self.w._key_unlinked)
+        # UX planı Aşama 6b: açık araç eklenirse ekrandaki değerleri ve bağı taşır; bağlı adım
+        # için araç açık değilken eklenir (yeni adım bağlı başlar)
+        self.w._select_tool_by_name("ROT13")
         other = self.add("Vigenère")
         self.select_node(other)
         self.assertTrue(other["key_linked"])

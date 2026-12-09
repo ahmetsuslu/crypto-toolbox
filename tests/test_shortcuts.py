@@ -36,12 +36,20 @@ WINDOW_KEYS = {
     "F7": ("act_collapse_tools", Qt.Key_F7, N),
     "F9": ("pano", Qt.Key_F9, N),
     "Esc": ("act_escape", Qt.Key_Escape, N),
+    # UX planı Aşama 10: veri kutularının yazı boyutu
+    "Ctrl+=": ("act_font_in", Qt.Key_Equal, C),
+    "Ctrl+-": ("act_font_out", Qt.Key_Minus, C),
+    "Ctrl+0": ("act_font_reset", Qt.Key_0, C),
 }
 #: Reçete ağacı kısayolları (Qt.WidgetWithChildrenShortcut)
 TREE_KEYS = {
     "Del": ("act_step_del", Qt.Key_Delete, N),
     "Alt+Up": ("act_step_up", Qt.Key_Up, A),
     "Alt+Down": ("act_step_down", Qt.Key_Down, A),
+    # UX planı Aşama 6b: çoğalt, araya ekle, dalıyla sil
+    "Ctrl+D": ("act_step_dup", Qt.Key_D, C),
+    "Ins": ("act_step_insert", Qt.Key_Insert, N),
+    "Shift+Del": ("act_step_del_branch", Qt.Key_Delete, S),
 }
 FOCI = ("girdi", "parametre", "çıktı", "araç ağacı", "reçete ağacı", "arama")
 EDITABLE = ("girdi", "parametre", "arama")
@@ -224,6 +232,31 @@ class ShortcutMatrixTest(unittest.TestCase):
                     self.assertEqual(fired, [])
                     self.assertEqual(self.text_of(fw), before, "devre dışı eylemin tuşu metin eklememeli")
 
+    def test_undo_redo_work_only_in_the_recipe_panel(self):
+        """Ctrl+Z / Ctrl+Y reçete paneli odaktayken reçeteyi geri alır / yineler; girdi
+        kutusunda metnin kendi geri almasıdır (reçete değişmez)."""
+        w = self.w
+        self.setup_focus("reçete ağacı")
+        names = [n["op"].name for n in w._all_nodes()]
+        self.assertEqual(names, ["ROT13", "Atbash"])
+        del self.warnings[:]
+        QTest.keyClick(w.recipe_tree, Qt.Key_Z, C)          # son kayıt: «Atbash» eklendi
+        _env.pump(10)
+        self.assertEqual([n["op"].name for n in w._all_nodes()], ["ROT13"])
+        w.recipe_tree.setFocus()
+        _env.pump(5)
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Y, C)
+        _env.pump(10)
+        self.assertEqual([n["op"].name for n in w._all_nodes()], ["ROT13", "Atbash"])
+        self.assertFalse(any("mbiguous" in m for m in self.warnings))
+        fw = self.setup_focus("girdi")
+        fw.insertPlainText("X")
+        QTest.keyClick(fw, Qt.Key_Z, C)
+        _env.pump(10)
+        self.assertEqual([n["op"].name for n in w._all_nodes()], ["ROT13", "Atbash"],
+                         "girdi kutusunda Ctrl+Z reçeteye dokunmaz")
+        self.assertEqual(fw.toPlainText(), CIPHER, "girdinin kendi geri alması")
+
     def test_find_bar_f3_belongs_to_the_bar(self):
         w = self.w
         self.setup_focus("çıktı")
@@ -290,10 +323,17 @@ class ShortcutRulesTest(unittest.TestCase):
         for text, act in want.items():
             with self.subTest(tus=text):
                 self.assertIn(QKeySequence(text), act.shortcuts())
-        # Bu sürümde TANIMLANMAYANLAR (reçete geri alma ve düzenleme: UX planı Aşama 6)
-        defined = {s.toString() for a in self.all_actions() for s in a.shortcuts()}
-        for text in ("Ctrl+D", "Ins", "Shift+Del", "Ctrl+Z", "Ctrl+Y"):
-            self.assertNotIn(QKeySequence(text).toString(), defined)
+        # UX planı Aşama 6b / 10: reçete düzenleme ve geri alma, yazı boyutu
+        more = {"Ctrl+D": w.act_step_dup, "Ins": w.act_step_insert,
+                "Shift+Del": w.act_step_del_branch, "Ctrl+Z": w.act_undo, "Ctrl+Y": w.act_redo,
+                "Ctrl+Shift+Z": w.act_redo, "Ctrl+=": w.act_font_in, "Ctrl++": w.act_font_in,
+                "Ctrl+-": w.act_font_out, "Ctrl+0": w.act_font_reset}
+        for text, act in more.items():
+            with self.subTest(tus=text):
+                self.assertIn(QKeySequence(text), act.shortcuts())
+        for act in (w.act_step_dup, w.act_step_insert, w.act_step_del_branch, w.act_undo,
+                    w.act_redo):
+            self.assertEqual(act.shortcutContext(), Qt.WidgetWithChildrenShortcut, act.text())
 
     def test_tooltips_name_the_shortcut(self):
         w = self.w
@@ -307,7 +347,8 @@ class ShortcutRulesTest(unittest.TestCase):
     def test_window_shortcuts_are_window_wide(self):
         w = self.w
         for act in (w.act_run, w.act_live, w.act_brute, w.act_swap, w.act_copy, w.act_find,
-                    w.act_add_step, w.act_find_tool, w.act_focus_key, w.act_escape):
+                    w.act_add_step, w.act_find_tool, w.act_focus_key, w.act_escape,
+                    w.act_font_in, w.act_font_out, w.act_font_reset):
             with self.subTest(eylem=act.text()):
                 self.assertEqual(act.shortcutContext(), Qt.WindowShortcut)
                 self.assertIn(act, w.actions(), "araç çubuğu gizlense de çalışmalı")

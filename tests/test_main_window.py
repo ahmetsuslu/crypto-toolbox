@@ -53,12 +53,17 @@ class _Base(unittest.TestCase):
         return calls
 
     def visible_tools(self):
+        """Araç listesinde görünen araçların kayıt adları (UX planı Aşama 7: Favoriler
+        görünümünde düz satırlar, Tümü'nde kategorilerin altı)."""
         out = []
         for i in range(self.w.tree.topLevelItemCount()):
             top = self.w.tree.topLevelItem(i)
-            if top.isHidden() or top.text(0).startswith("★ GSMG"):
+            if top.isHidden():
                 continue
-            out += [top.child(j).text(0) for j in range(top.childCount())
+            if top.data(0, Qt.UserRole):
+                out.append(top.data(0, Qt.UserRole))
+                continue
+            out += [top.child(j).data(0, Qt.UserRole) for j in range(top.childCount())
                     if not top.child(j).isHidden()]
         return out
 
@@ -145,7 +150,7 @@ class SingleToolVsRecipeTest(_Base):
         self.assertEqual(self.w.output.toPlainText(), "Jbeyq", "çıktı seçili araca (ROT13) ait olmalı")
         self.assertIn("ROT13", self.w.statusBar().currentMessage())
         self.assertEqual(self.root["result"], "Dliow", "reçete (ağaç etiketleri) yine tazelenmeli")
-        self.assertIn("Dliow", self.w._item_for[id(self.root)].text(0))
+        self.assertIn("Dliow", self.w._item_for[id(self.root)].text(1))
 
     def test_live_off_output_and_recipe_untouched(self):
         self._setup(live=False)
@@ -169,7 +174,7 @@ class SingleToolVsRecipeTest(_Base):
         _env.pump(20)
         self.assertEqual(self.w.output.toPlainText(), "Uryyb")
         self.assertEqual(self.root["result"], "Svool")
-        self.assertIn("Svool", self.w._item_for[id(self.root)].text(0))
+        self.assertIn("Svool", self.w._item_for[id(self.root)].text(1))
         self.assertEqual(self.w.statusBar().currentMessage(), "Reçete: 1 adım")
         self.select_node(self.root)
         self.assertEqual(self.w.output.toPlainText(), "Svool")
@@ -262,7 +267,7 @@ class RecipeErrorTest(_Base):
         self.assertIsNone(self.child["result"])
         self.assertIsNone(self.grand["result"], "torunun eski sonucu sıfırlanmalı")
         self.assertEqual(self.grand["input"], "")
-        self.assertNotIn(self.good[:20], self.w._item_for[id(self.grand)].text(0))
+        self.assertNotIn(self.good[:20], self.w._item_for[id(self.grand)].text(1))
 
     def test_output_shows_error_not_stale_result(self):
         self.w._exit_node_mode()
@@ -498,7 +503,7 @@ class GlobalKeyTest(_Base):
         _env.pump(20)
         self.assertEqual(self.w.output.toPlainText(), n1["result"])
         self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="KEY"))
-        self.assertIn(n1["result"][:20], self.w._item_for[id(n1)].text(0))
+        self.assertIn(n1["result"][:20], self.w._item_for[id(n1)].text(1))
 
     def test_run_button_in_node_mode_keeps_rich_view_for_rich_tools(self):
         from core.operation import Operation
@@ -620,6 +625,8 @@ class FavoriteToggleTest(_Base):
                 if not self.w.tree.topLevelItem(i).isExpanded()]
 
     def test_toggle_keeps_params_output_filter_and_collapse(self):
+        # UX planı Aşama 7: Tümü görünümü; kategoriler kayıtlı açık / kapalı durumuyla gelir
+        self.w.view_switch.set_view("all")
         self.w.input.setPlainText(TEXT)
         self.w._select_tool_by_name("Vigenère")
         self.field("key").setText("MYKEY")
@@ -627,12 +634,13 @@ class FavoriteToggleTest(_Base):
         out = self.w.output.toPlainText()
         self.assertEqual(out, self.run_tool("Vigenère", TEXT, key="MYKEY"))
         for i in range(self.w.tree.topLevelItemCount()):
-            if self.w.tree.topLevelItem(i).text(0) == "Analiz":
-                self.w.tree.topLevelItem(i).setExpanded(False)
+            top = self.w.tree.topLevelItem(i)
+            top.setExpanded(top.text(0) != "Analiz")
         self.assertEqual(self._collapsed(), ["Analiz"])
         self.w.search.setText("vig")
         vis = self.visible_tools()
         self.assertTrue(0 < len(vis) < 10)
+        searching = self._collapsed()
         runs = self.count_calls("run_op")
         self.w._set_favorite("Base64", False)       # İLGİSİZ bir araç
         _env.pump(20)
@@ -640,24 +648,40 @@ class FavoriteToggleTest(_Base):
         self.assertEqual(self.w.output.toPlainText(), out)
         self.assertEqual(runs, [], "araç yeniden çalıştırılmamalı")
         self.assertEqual(self.visible_tools(), vis, "arama filtresi korunmalı")
-        self.assertEqual(self._collapsed(), ["Analiz"], "daraltılmış kategori korunmalı")
+        self.assertEqual(self._collapsed(), searching)
         self.assertEqual(self.w.current_op.name, "Vigenère")
         cur = self.w.tree.currentItem()
-        self.assertIsNotNone(cur, "ağaç seçimi geri yüklenmeli")
+        self.assertIsNotNone(cur, "ağaç seçimi korunmalı")
         self.assertEqual(cur.data(0, Qt.UserRole), "Vigenère")
+        self.w.search.setText("")
+        self.assertEqual(self._collapsed(), ["Analiz"], "daraltılmış kategori korunmalı")
         self.w._set_favorite("Base64", True)
         self.assertEqual(self.field("key").text(), "MYKEY")
 
     def test_toggle_on_selected_favorite_keeps_state(self):
+        from gui.tool_list import FAVORITE_ROLE
         self.w.input.setPlainText(TEXT)
-        self.w._select_tool_by_name("Vigenère")     # favori grubundaki kopya seçilir
+        self.w.view_switch.set_view("all")
+        self.w._select_tool_by_name("Vigenère")
         self.field("key").setText("MYKEY")
+        cur = self.w.tree.currentItem()
+        self.assertTrue(cur.data(0, FAVORITE_ROLE), "Tümü'nde favori yıldızı")
         self.w._set_favorite("Vigenère", False)
         self.assertEqual(self.field("key").text(), "MYKEY")
         cur = self.w.tree.currentItem()
         self.assertIsNotNone(cur)
         self.assertEqual(cur.data(0, Qt.UserRole), "Vigenère")
         self.assertEqual(cur.parent().text(0), "Klasik")
+        self.assertFalse(cur.data(0, FAVORITE_ROLE))
+        # Favoriler görünümünde seçili favori çıkarılınca satırı kalkar; araç açık kalır
+        self.w._set_favorite("Vigenère", True)
+        self.w.view_switch.set_view("favorites")
+        self.w._select_tool_by_name("Vigenère")
+        self.assertEqual(self.w.tree.currentItem().data(0, Qt.UserRole), "Vigenère")
+        self.w._set_favorite("Vigenère", False)
+        self.assertNotIn("Vigenère", self.visible_tools())
+        self.assertEqual(self.w.current_op.name, "Vigenère")
+        self.assertEqual(self.field("key").text(), "MYKEY")
 
     def test_toggle_in_node_mode_stays_in_node_mode(self):
         self.w.input.setPlainText(TEXT)
@@ -700,7 +724,10 @@ class TurkishSearchTest(_Base):
                 self.assertIn(name, vis, f"'{query}' → {name} bulunmalı")
         self.w.search.setText("zzzyokboyle")
         self.assertEqual(self.visible_tools(), [])
-        self.w.search.setText("")
+        self.w.search.setText("")                   # arama boşalınca seçili görünüme döner
+        self.assertEqual(self.visible_tools(), [n for n in self.w.favorites
+                                                if self.w.registry.get(n) is not None])
+        self.w.view_switch.set_view("all")
         self.assertEqual(len(self.visible_tools()), len(self.w.registry.all()))
 
     def test_filter_matches_category_name(self):
@@ -715,8 +742,9 @@ class TurkishSearchTest(_Base):
         comp = self.w.recipe_pick.completer()
 
         def offered(text):
+            # UX planı Aşama 6a: FoldCompleter yazılanı katlayıp adın İÇİNDE arar
             le.setText(text)
-            le.textEdited.emit(text)
+            comp.setCompletionPrefix(text)
             m = comp.completionModel()
             return [m.data(m.index(r, 0)) for r in range(m.rowCount())]
 
@@ -1496,31 +1524,39 @@ class CategorySearchNoiseTest(_Base):
         self.w.search.setText("mod")
         self.assertNotIn("ROT13", self.visible_tools())
 
-    def test_favorites_group_is_filtered_by_tool_name_only(self):
-        self.w.search.setText("gsmg")       # favori grubunun başlığı kategori sayılmaz
-        fav = self.w.tree.topLevelItem(0)
-        self.assertTrue(fav.data(0, Qt.UserRole + 1))
-        self.assertTrue(fav.isHidden())
+    def test_search_filters_tool_names_in_all_view(self):
+        # UX planı Aşama 7: favori grubu yok; aramada liste kendiliğinden Tümü'nde süzülür
+        self.assertEqual(self.w.view_switch.view(), "favorites")
+        self.w.search.setText("gsmg")
+        self.assertEqual(self.w.view_switch.view(), "all")
+        self.assertEqual(self.visible_tools(), [])
+        self.w.search.setText("")
+        self.assertEqual(self.w.view_switch.view(), "favorites", "seçili görünüme döner")
 
 
 # --------------------------------------------------------------------------
 class BruteStatusMessageTest(_Base):
-    """Durum çubuğu, penceresi kendiliğinden başlamayan aramayı 'başladı' diye duyurmaz."""
+    """UX planı Aşama 8: pencere son aile seçimiyle kendiliğinden başlar; durum çubuğu bunu
+    söyler. Anahtarlar Pano'nun "anahtar adayı" işaretli maddeleridir; işaretsiz madde sayısı
+    iletide yazar."""
 
     def test_status_matches_dialog_state(self):
         self.w.pinboard.add_item("ANAHTAR")
+        self.w.pinboard.add_item("isaretsiz", key=False)
         self.w.input.setPlainText("SGVsbG8gV29ybGQ=")
         self.w._run_brute()
         _env.pump(50)
         dlg = self.w._brute_dlg
         try:
-            running = dlg.worker is not None and dlg.worker.isRunning()
+            self.assertIsNone(dlg.parent(), "Brute penceresi ebeveynsiz açılır")
+            self.assertIsNotNone(dlg.worker, "pencere aramayı kendiliğinden başlatır")
+            self.assertEqual(dlg._keys, ["", "ANAHTAR"], "işaretsiz madde anahtar değil")
             msg = self.w.statusBar().currentMessage()
-            self.assertFalse(running, "pencere aramayı kendiliğinden başlatmıyor olmalı")
-            self.assertNotIn("başladı", msg)
-            self.assertIn("penceresi açıldı", msg)
-            self.assertIn("Başlat", msg)
+            self.assertIn("başladı", msg)
             self.assertIn("1 anahtar adayı", msg)       # panodaki 1 madde ('' aday sayılmaz)
+            self.assertIn("4 derinlik", msg)
+            self.assertNotIn("safha", msg)
+            self.assertIn("1 madde anahtar adayı değil", msg)
         finally:
             dlg.close()
             _env.pump(50)
@@ -1543,7 +1579,9 @@ class StaleRecipeLabelTest(_Base):
         self.assertIn("Svool", self.label(self.root))
 
     def label(self, node):
-        return self.w._item_for[id(node)].text(0)
+        """Satırın iki hücresi (UX planı Aşama 6a: "Adım" | "Çıktı"); çıktı boşsa yalnız ad."""
+        it = self.w._item_for[id(node)]
+        return " ".join(t for t in (it.text(0), it.text(1)) if t)
 
     def test_labels_drop_stale_preview_without_running_recipe(self):
         self._setup()
@@ -1612,7 +1650,11 @@ class RichNodeSingleComputeTest(_Base):
     def test_magic_node_run_computes_once(self):
         self.w.input.setPlainText(self.B64)
         node = self.add(self.MAGIC)
-        child = self.add("ROT13", node)
+        # UX planı Aşama 8: rapor adımının altına arayüzden adım eklenmez; ESKİ kayıtlı reçetede
+        # bulunabilir ve yine çalışır (motorla kurulur)
+        from gui import recipe_engine as engine
+        child = engine.add(self.w.recipe, self.w.registry.get("ROT13"), parent=node)
+        self.w._rebuild_recipe_tree()
         self.select_node(node)
         calls = self._count(node["op"])
         seen = []
@@ -2154,8 +2196,7 @@ class BruteKeyCountTest(_Base):
     def test_no_keys_counts_zero(self):
         keys, msg = self.open_brute()
         self.assertEqual(keys, [""], "anahtarsız deneme pencereye yine gider")
-        self.assertEqual(msg, "Tam brute-force penceresi açıldı · 0 anahtar adayı · 4 safha — "
-                              "aramayı ▶ Başlat ile başlatın")
+        self.assertEqual(msg, "Tam Brute-Force başladı · 0 anahtar adayı · 4 derinlik")
 
     def test_pinboard_items_are_counted_without_the_blank_key(self):
         for t in ("K1", "K2", "K3"):
@@ -2367,7 +2408,7 @@ class PinboardProblemStatusTest(_Base):
         restore()                                   # kayıt yeniden çalışınca olağan ileti döner
         self.w.input.setPlainText("ikinci metin")
         self.w._pin_from(self.w.input)
-        self.assertEqual(self.w.statusBar().currentMessage(), "Panoya eklendi")
+        self.assertEqual(self.w.statusBar().currentMessage(), "Pano'ya eklendi")
         self.assertTrue(self.w.pinboard.warn.isHidden())
 
 

@@ -35,7 +35,7 @@ def _fake_result(n_ranked=3, n_other=2, extra_ranked=(), extra_other=()):
 
 
 def _big_result(n):
-    """n sahte aday: yarısı olası çözüm, yarısı diğer okunur çıktı."""
+    """n sahte aday: yarısı aday, yarısı diğer okunur çıktı."""
     half = n // 2
     ranked = [(0.99 - i / n, [("Base64", "—", f"ara metin {i}"),
                               ("Vigenère", f"anahtar=KEY{i % 97}", f"attack at dawn number {i} " + "x" * (i % 300))])
@@ -344,7 +344,7 @@ class CandidateModelTest(unittest.TestCase):
         p = self.proxy
         p.sort(0, Qt.DescendingOrder)
         self.assertEqual([p.index(r, 0).data(Qt.UserRole) for r in range(4)], [0.95, 0.5, 0.1, 0.99],
-                         "puan: olası çözümler önce, sonra diğer okunur çıktılar")
+                         "puan: adaylar önce, sonra diğer okunur çıktılar")
         p.sort(4, Qt.AscendingOrder)
         self.assertEqual([p.index(r, 4).data(Qt.UserRole) for r in range(4)], [2, 9, 10, 100],
                          "uzunluk sayısal sıralanır (metinsel değil)")
@@ -754,7 +754,7 @@ class BruteWindowTest(unittest.TestCase):
         self.assertEqual(dlg.tabs.tabText(TAB_LOG), "Canlı döküm")
         self.assertIs(dlg.tabs.widget(TAB_RESULTS), dlg.table)
         status = dlg.status.text()
-        for part in ("3 olası çözüm", "2 diğer okunur", "anahtar havuzu 1", "4 safha", "7 düğüm", "tam tarandı"):
+        for part in ("3 aday", "2 diğer okunur", "anahtar havuzu 1", "4 derinlik", "7 düğüm", "tam tarandı"):
             self.assertIn(part, status)
         self.assertIn("Taranan düğüm: 7", dlg.status.toolTip())
         self.assertIn("Base64 denendi", dlg.log_view.toPlainText())

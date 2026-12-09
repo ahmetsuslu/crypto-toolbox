@@ -527,6 +527,19 @@ class UndoStack:
     def redo_label(self):
         return self._redo[-1][0] if self._redo else None
 
+    def peek_undo(self):
+        """Sıradaki geri alma kaydı ``(label, snap)`` (yığından çıkarmadan); yoksa None.
+        Sarmalayıcı, o anki durumun anlık görüntüsünü kaydın biçimine göre kurmak için kullanır."""
+        return self._undo[-1] if self._undo else None
+
+    def peek_redo(self):
+        """Sıradaki yineleme kaydı ``(label, snap)`` (yığından çıkarmadan); yoksa None."""
+        return self._redo[-1] if self._redo else None
+
+    def __len__(self):
+        """Geri alma kaydı sayısı."""
+        return len(self._undo)
+
     def clear(self):
         self._undo.clear()
         self._redo.clear()

@@ -16,12 +16,18 @@ Beaufort + straddling checkerboard, SHA-256 sayfa adresleme, Bifid + matrixsumli
 
 ## Arayüzde GSMG için kısayollar
 
-- **★ GSMG favorileri:** araç ağacının en üstündeki grup; bu belgede geçen araçların
-  çoğu varsayılan olarak buradadır. Araca sağ tıklayıp ekle / çıkar (seçim kalıcıdır).
+- **Favoriler görünümü:** araç listesinin üstündeki "Favoriler | Tümü" anahtarı; bu
+  belgede geçen araçların çoğu varsayılan olarak favoridir. Araca sağ tıklayıp ekle /
+  çıkar (seçim kalıcıdır).
 - **🧪 Reçete / işlem ağacı:** çok adımlı bir çözümü (ör. ikili → metin → Base64 → AES)
   kalıcı bir zincir olarak kurun. "+ Kök" yeni kök, "⤷ Alt dal" seçili düğüme çocuk ekler;
   aynı düğüme 2+ çocuk eklemek aynı ara sonucu farklı yollarla denemeyi (dallanma) sağlar.
-  Düğüme tıklayınca o adımın girdisi/parametreleri/çıktısı ortada yüklenir.
+  Düğüme tıklayınca o adımın girdisi/parametreleri/çıktısı ortada yüklenir; ağacın
+  **Çıktı** sütunu her adımın sonucunu yan yana gösterir. **Anahtar adaylarıyla
+  dallandır…** bir anahtarlı adımı, Pano'daki anahtar adaylarından seçtiklerinle (en çok
+  20; isteğe bağlı alt dalıyla) kardeş dallar olarak çoğaltır;
+  **Kardeşleri karşılaştır** çıktıları tek tabloda gösterir. Her düzenleme Ctrl+Z ile
+  geri alınır.
 - **İkili dizi → metin (çok yönlü):** bit matrisini metne çevirir. "Otomatik tespit"
   sembol eşlemesi, bit sayısı/sırası ve matris okuma (satır / sütun / spiral ⟳ ⟲)
   seçeneklerini deneyip en okunur adayları sıralar; bulunan ayar "Manuel" modda tek
@@ -39,7 +45,9 @@ Beaufort + straddling checkerboard, SHA-256 sayfa adresleme, Bifid + matrixsumli
    hash-türetilmiş anahtar denemeleri Tam Brute-Force içindedir), **OpenSSL AES (enc -pass)**
    ("Parolayı sha256hex'e çevir" seçeneğiyle zarf kuralı tek tıkla).
 2. **Klasik şifreler (ara aşamalar):** Vigenère, Beaufort, Caesar, Bifid, Hill,
-   **Straddling checkerboard**, Playfair, Four-square, ADFGVX, Columnar, Scytale…
+   **Straddling checkerboard** (tahta anahtar + iki boş sütunla ya da **Tablo** alanına
+   satır satır yazılarak; kompakt anahtarda `.` / `/` kullanılmayan hücreleri tutar ve
+   boş sütunlar istenen yerde olabilir), Playfair, Four-square, ADFGVX, Columnar, Scytale…
 3. **Kodlama/çözme:** Base64/32/16/58/45/85, A1Z26, **hex↔bayt**, ikili↔ASCII,
    **İkili dizi → metin** (bit matrisi, spiral okuma), **Taban/hex çevirici**
    (metin↔hex/ikili/sekizli/ondalık + sayı↔sayı), **Spiral kodlama**,
@@ -59,26 +67,30 @@ Beaufort + straddling checkerboard, SHA-256 sayfa adresleme, Bifid + matrixsumli
 
 1. Şifreli metni **Girdi**'ye yaz (ör. bir zarf, VOZIJ bloğu, FAED).
 2. Bilinen anahtar/cevap adaylarını **Pano**'ya ekle (ör. `causality`, `matrixsumlist`,
-   91-karakter DBBI). "↦ Gen.anahtar" ile genel anahtar da yapabilirsin (kutu işaretliyse
-   o da aday olur).
-3. **🔨 Tam Brute-Force** → açılan pencerede **denenecek algoritma ailelerini seç** (onay
-   kutuları; ör. yalnız "OpenSSL AES" ile zarf kır, ya da yalnız "Anahtarlı klasik" ile
-   Beaufort/Vigenère) ve **▶ Başlat**'a bas. Pencere aramayı kendiliğinden başlatmaz;
-   aile seçimi arama sürerken kilitlidir, aynı oturumdaki sonraki pencerede hatırlanır.
-4. Mantık (genişlik-önce BFS, 4 safha): her turda tüm seçili algoritmalar × havuzdaki tüm
+   91-karakter DBBI) ve "anahtar adayı" olarak işaretle. Kartın **Anahtar yap** düğmesiyle
+   genel anahtar da yapabilirsin (kutu işaretliyse o da aday olur).
+3. **🔨 Tam Brute-Force** (Ctrl+B) ayrı bir pencerede aramayı son aile seçimiyle **hemen
+   başlatır**; ana pencere bu sırada kullanılabilir. Aileleri değiştirmek için pencerede
+   "Algoritmalar" bölümünü açıp **denenecek algoritma ailelerini seç** (ör. yalnız "OpenSSL
+   AES" ile zarf kır, ya da yalnız "Anahtarlı klasik" ile Beaufort/Vigenère) ve yeniden
+   başlat. Aile seçimi arama sürerken kilitlidir ve kalıcıdır (sonraki açılışlarda da
+   hatırlanır). Straddling checkerboard ailesi yalnız yaygın boş sütun
+   çiftlerini dener; başka bir tahta için aracın Tablo alanını kullan.
+4. Mantık (genişlik-önce BFS, 4 derinlik): her turda tüm seçili algoritmalar × havuzdaki tüm
    anahtarlar; çıkan her sonuç bir sonraki turun girdisi; her turun kısa okunur çıktıları
    sonraki turda **anahtar adayı** olur; anahtarlı denemelerde md5/sha256-türetilmiş
    anahtarlar ve **parola=sha256hex(anahtar)** da denenir (zarf kuralı).
 5. **Canlı döküm**'ü izle, istediğinde **⏹ Durdur** (o ana kadar bulunanlar kalır).
    Durum satırı bitiş nedenini söyler (tam tarandı / kullanıcı durdurdu / güvenlik sınırı).
-6. Sonuçlar iki bölümdedir: **OLASI ÇÖZÜMLER** (İngilizce-benzeri) ve **DİĞER OKUNUR
+6. Sonuçlar iki bölümdedir: **ADAYLAR** (İngilizce-benzeri) ve **DİĞER OKUNUR
    ÇIKTILAR** (İngilizce olmayan ama okunur: anahtar, hex, kısa belirteç…; sıra okunurluğa
    ve adım sayısına göredir, yüzde bir olasılık değildir).
 7. **Filtre** kutusuna beklenen parçayı yaz (`btc`, `seed`, `HALF`, `PRIVATE`…) — iki
    bölümde de arar, binlerce aday içinde anında bulur. Uzun listeler sayfalanır
    ("sonrakiler ▸ / ◂ öncekiler"); aday metni hiçbir zaman kısaltılmaz. Bir adayın puanına ya da
    satır sonundaki «akış ›» işaretine **tıkla** → tüm akış penceresi (adım adım). "Sonuçları kopyala" filtreye uyan tüm adayları düz
-   metin olarak kopyalar.
+   metin olarak kopyalar. Bir aday seçip **Reçete olarak aç** ile adımları reçeteye
+   kurulur; oradan dallandırıp devam edebilirsin.
 
 > Not: Keyed brute (Vigenère/Beaufort/…) doğası gereği tesadüfi okunur-benzeri çok aday üretir;
 > doğru cevabı filtreyle ya da bilinen bir fragmentle ayıklayın. Eksik olan araç değil, çoğu

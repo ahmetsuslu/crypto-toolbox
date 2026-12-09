@@ -1,7 +1,7 @@
 """Aday tablosu: Tam Brute-Force (ve benzeri aramaların) sonuç listesi.
 
 - ``CandidateModel`` — sütunlar Puan | Zincir | Anahtar | Sonuç | Uzunluk. ``set_result(res)``
-  ``ranked`` (olası çözümler) ve ``other`` (diğer okunur çıktılar) listelerini tek tabloda,
+  ``ranked`` (adaylar) ve ``other`` (diğer okunur çıktılar) listelerini tek tabloda,
   ``kind`` bilgisiyle tutar. ``Qt.UserRole`` hücrenin TAM ham değerini verir (puan/uzunluk
   sayı, metinler kısaltılmamış). Sıralama modelin kendisinde yapılır (Python ``sorted``):
   40 000 satırda Qt'nin satır satır karşılaştırması saniyeler sürer.
@@ -184,7 +184,7 @@ class CandidateModel(QAbstractTableModel):
             if role == Qt.DisplayRole:
                 return HEADERS[section]
             if role == Qt.ToolTipRole:
-                return ("Olası çözümlerde İngilizce benzerliği; diğer okunur çıktılarda sıralama "
+                return ("Adaylarda İngilizce benzerliği; diğer okunur çıktılarda sıralama "
                         "puanı (olasılık değildir)" if section == COL_SCORE else None)
         return None
 
@@ -215,7 +215,7 @@ class CandidateModel(QAbstractTableModel):
             return theme.color("ok") if r[_SCORE] >= 0.7 else None
         if role == Qt.ToolTipRole:
             if c == COL_SCORE:
-                return ("Olası çözüm" if r[_KIND] == "ranked" else
+                return ("İngilizce-benzeri aday" if r[_KIND] == "ranked" else
                         "Diğer okunur çıktı — yüzde bir sıralama puanıdır, olasılık değildir")
             if c == COL_CHAIN:
                 lines = []
@@ -232,7 +232,7 @@ class CandidateModel(QAbstractTableModel):
     def sort(self, column, order=Qt.AscendingOrder):
         """Satırları sıralar (sayısal: Puan, Uzunluk; metinsel: büyük/küçük harf duyarsız).
 
-        Puan sıralamasında olası çözümler diğer okunur çıktılardan önce gelir (azalan sırada).
+        Puan sıralamasında adaylar diğer okunur çıktılardan önce gelir (azalan sırada).
         ``column < 0`` → özgün sıra. Seçim (kalıcı indeksler) korunur.
         """
         if column == COL_SCORE:
@@ -427,7 +427,7 @@ class CandidateTable(QWidget):
         top.addWidget(self.min_score)
         self.kind_pick = QComboBox()
         self.kind_pick.addItem("Tüm adaylar", "ranked,other")
-        self.kind_pick.addItem("Olası çözümler", "ranked")
+        self.kind_pick.addItem("İngilizce-benzeri adaylar", "ranked")
         self.kind_pick.addItem("Diğer okunur çıktılar", "other")
         self.kind_pick.setToolTip("Gösterilecek aday türü")
         top.addWidget(self.kind_pick)
@@ -627,7 +627,7 @@ class CandidateTable(QWidget):
         out = []
         w = out.append
         w("TAM BRUTE-FORCE SONUÇLARI\n")
-        w(f"  Anahtar havuzu: {len(res.get('keys', []))}  ·  safha: {res.get('depth', '-')}\n")
+        w(f"  Anahtar havuzu: {len(res.get('keys', []))}  ·  derinlik: {res.get('depth', '-')}\n")
         for ln in res.get("profile", []):
             w("  " + str(ln) + "\n")
         active = self.proxy.is_active()
@@ -641,7 +641,7 @@ class CandidateTable(QWidget):
             total[r[_KIND]] += 1
         unit = "eşleşme" if active else "aday"
         if "ranked" in self.proxy._kinds:
-            w("\nOLASI ÇÖZÜMLER" + (f" — {desc}" if desc else "") + f" ({len(shown['ranked'])} {unit})\n")
+            w("\nADAYLAR" + (f" — {desc}" if desc else "") + f" ({len(shown['ranked'])} {unit})\n")
             if not shown["ranked"]:
                 w("  (eşleşen sonuç yok)\n" if active else "  (anlamlı sonuç yok)\n")
             for r in shown["ranked"]:

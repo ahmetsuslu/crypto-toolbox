@@ -547,7 +547,7 @@ class RichOutput(QTextEdit):
         if st.get("note"):
             self._w("  Not: " + st["note"] + "\n", _fmt("note"))
 
-        self._w("\nOLASI ÇÖZÜMLER  ", head)
+        self._w("\nADAYLAR  ", head)
         self._w(f"({len(st['ranked'])} aday · {_CLICK_HINT})\n", hint)
 
         if not st["ranked"]:
@@ -661,7 +661,7 @@ class RichOutput(QTextEdit):
         hint = _fmt("muted")
 
         self._w("TAM BRUTE-FORCE SONUÇLARI\n", head)
-        self._w(f"  Anahtar havuzu: {len(res.get('keys', []))}  ·  safha: {res.get('depth', '-')}\n", hint)
+        self._w(f"  Anahtar havuzu: {len(res.get('keys', []))}  ·  derinlik: {res.get('depth', '-')}\n", hint)
         for ln in res.get("profile", []):
             self._w("  " + ln + "\n")
 
@@ -730,7 +730,7 @@ class RichOutput(QTextEdit):
                 self._w("sonrakiler ▸", link, tip="Sonraki adayları göster", page=more)
             self._w("\n")
 
-        shown, prev, more, rest = section("ranked", "OLASI ÇÖZÜMLER", ranked)
+        shown, prev, more, rest = section("ranked", "ADAYLAR", ranked)
         nav(prev, more)
         if not shown:
             self._w("  (eşleşen sonuç yok)\n" if filt else "  (anlamlı sonuç yok)\n")
@@ -742,7 +742,7 @@ class RichOutput(QTextEdit):
             shown, prev, more, rest = section("other", "DİĞER OKUNUR ÇIKTILAR", other,
                                               " · liste üst sınıra ulaştı" if res.get("other_truncated") else "")
             # Bu bölümün yüzdesi bir sıralama anahtarıdır (okunurluk − adım cezası), olasılık değil:
-            # "olası çözüm" yüzdeleriyle karşılaştırılmasın diye filtreli görünümde de yazılır.
+            # "aday" yüzdeleriyle karşılaştırılmasın diye filtreli görünümde de yazılır.
             if not filt:
                 self._w("  (İngilizce skoru düşük ama okunur: kısa metin, anahtar, hex, başka dil vb.)\n", hint)
             self._w("  (sıra: okunurluğu yüksek ve az adımlı olan önce; yüzde bir olasılık değildir)\n", hint)

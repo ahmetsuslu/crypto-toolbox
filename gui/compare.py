@@ -22,6 +22,8 @@ from . import fonts, strings
 
 #: Sütun başlıkları
 COLUMNS = ("Yol", "Parametreler", "Çıktı", "Uzunluk")
+#: Yol ve Parametreler sütunlarının ilk genişlik üst sınırı (px)
+PARAM_COL_MAX = 280
 COL_PATH, COL_PARAMS, COL_OUTPUT, COL_LEN = range(4)
 #: Hücrede gösterilen en uzun çıktı (karakter); tamamı ipucunda, kopyada ve ortadaki Çıktı'da
 CELL_LIMIT = 4096
@@ -177,6 +179,10 @@ class CompareWindow(QDialog):
         self.tree.setSortingEnabled(sorting)
         for c in range(len(COLUMNS)):
             self.tree.resizeColumnToContents(c)
+            if c in (COL_PATH, COL_PARAMS):
+                # Uzun yol/anahtar Çıktı'yı görünür alanın dışına itmesin: ilk genişlik sınırlı,
+                # sütun sürüklenerek genişler, tam metin ipucunda ve kopyada.
+                self.tree.setColumnWidth(c, min(self.tree.columnWidth(c), PARAM_COL_MAX))
         self.status.setText(f"{len(self._rows)} satır")
 
     def row(self, item: QTreeWidgetItem) -> dict:

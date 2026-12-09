@@ -20,12 +20,13 @@ from PySide6.QtGui import (
     QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QApplication, QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QPlainTextEdit, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from core.ops.transform import _spiral_coords
 from . import fonts, strings, theme
+from .tool_window import ROLE_START, ToolWindow
 
 _CW = "Saat yönü (⟳)"
 _CCW = "Saat tersi (⟲)"
@@ -127,10 +128,12 @@ class _CellDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class SpiralView(QDialog):
+class SpiralView(ToolWindow):
+    """Spiral görünüm penceresi (ortak pencere tabanı: büyüt / küçült, geometri
+    'dlg/spiral/geometry', otomatik varsayılan düğme yok, standart alt satır)."""
+
     def __init__(self, text, values, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("🌀 Spiral görünüm")
+        super().__init__("spiral", "🌀 Spiral görünüm", parent)
         self.resize(760, 800)
         self._text = text
         self._direction = values.get("direction", "Decode")
@@ -144,7 +147,7 @@ class SpiralView(QDialog):
         self._full = text + (pad * (self._rows * self._cols - n) if pad else "")
         self._pad_n = len(self._full) - n
 
-        v = QVBoxLayout(self)
+        v = self.body
 
         top = QHBoxLayout()
         self.info = QLabel()
@@ -201,16 +204,13 @@ class SpiralView(QDialog):
         reads.addWidget(self.rm_box); reads.addWidget(self.sp_box)
         v.addLayout(reads)
 
-        btns = QHBoxLayout()
-        cp_rm = QPushButton("Satır-majörü kopyala")
-        cp_rm.clicked.connect(lambda: QApplication.clipboard().setText(self.rm.toPlainText()))
-        cp_sp = QPushButton("Spirali kopyala")
-        cp_sp.clicked.connect(lambda: QApplication.clipboard().setText(self.sp.toPlainText()))
-        close = QPushButton("Kapat"); close.clicked.connect(self.accept)
-        for b in (cp_rm, cp_sp, close):
-            b.setAutoDefault(False)     # Enter hiçbir düğmeyi kendiliğinden tetiklemez
-        btns.addWidget(cp_rm); btns.addWidget(cp_sp); btns.addStretch(); btns.addWidget(close)
-        v.addLayout(btns)
+        # Alt satır (ToolWindow): kopyalar solda, Kapat sağda; Enter hiçbir düğmeyi
+        # kendiliğinden tetiklemez (autoDefault kapalı)
+        self.add_button("Satır-majörü kopyala",
+                        lambda: QApplication.clipboard().setText(self.rm.toPlainText()), ROLE_START)
+        self.add_button("Spirali kopyala",
+                        lambda: QApplication.clipboard().setText(self.sp.toPlainText()), ROLE_START)
+        self.add_button("Kapat", self.accept)
 
         self._render(self.spin_pick.currentText())
         self._fit_cells(force=True)

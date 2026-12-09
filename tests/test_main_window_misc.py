@@ -56,27 +56,30 @@ class MainWindowMiscTest(unittest.TestCase):
 
     # -------------------------------------------------------- favoriler
     def _favorite_group(self):
-        top = self.w.tree.topLevelItem(0)
-        if not top.text(0).startswith("★ GSMG"):
-            return None, []
-        return top.text(0), [top.child(i).data(0, Qt.UserRole) for i in range(top.childCount())]
+        """Favoriler görünümü (UX planı Aşama 7: düz liste; sayaç görünüm seçicide):
+        (seçici metni, satırların kayıt adları)."""
+        self.w.view_switch.set_view("favorites")
+        tree = self.w.tree
+        return (self.w.view_switch.fav_btn.text(),
+                [tree.topLevelItem(i).data(0, Qt.UserRole) for i in range(tree.topLevelItemCount())])
 
     def test_favorites_add_remove_and_counter(self):
         title, kids = self._favorite_group()
-        self.assertIsNotNone(title)
+        self.assertTrue(title.startswith("Favoriler ("))
         self.assertNotIn("ROT13", kids)
         self.w._set_favorite("ROT13", True)
         title, kids = self._favorite_group()
         self.assertIn("ROT13", kids)
-        self.assertIn(f"({len(kids)})", title)
+        self.assertEqual(title, f"Favoriler ({len(kids)})")
         self.w._set_favorite("ROT13", False)
         _title, kids = self._favorite_group()
         self.assertNotIn("ROT13", kids)
 
-    def test_empty_favorites_hide_group(self):
+    def test_empty_favorites_leave_an_empty_favorites_view(self):
         self.w.favorites = []
         self.w._populate_tree()
-        self.assertFalse(self.w.tree.topLevelItem(0).text(0).startswith("★ GSMG"))
+        self.assertEqual(self.w.tree.topLevelItemCount(), 0)
+        self.assertEqual(self.w.view_switch.fav_btn.text(), "Favoriler (0)")
 
     def test_favorites_persist_across_restart(self):
         self.w._set_favorite("ROT13", True)

@@ -775,6 +775,20 @@ class UndoStackTest(unittest.TestCase):
         s.push("P", "y", coalesce="p")
         self.assertFalse(s.can_redo())
 
+    def test_peek_does_not_pop_and_len_counts_undo(self):
+        s = eng.UndoStack()
+        self.assertIsNone(s.peek_undo())
+        self.assertIsNone(s.peek_redo())
+        self.assertEqual(len(s), 0)
+        s.push("A", ("t0", None))
+        s.push("B", ("t1", "src"))
+        self.assertEqual(s.peek_undo(), ("B", ("t1", "src")))
+        self.assertEqual(len(s), 2, "peek kaydı yığından çıkarmaz")
+        s.undo(("t2", "src2"))
+        self.assertEqual(s.peek_redo(), ("B", ("t2", "src2")))
+        self.assertEqual(s.peek_undo(), ("A", ("t0", None)))
+        self.assertEqual(len(s), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

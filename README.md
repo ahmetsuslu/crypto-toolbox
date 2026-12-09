@@ -14,16 +14,36 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
   arar (`ozet`, `klasik` → o kategorinin tüm araçları).
-- **★ GSMG favorileri:** ağacın en üstünde ayrı bir grup. Araca sağ tıklayıp
-  "★ GSMG favorilerine ekle / ☆ … çıkar"; seçim kalıcıdır.
+- **Favoriler | Tümü:** araç listesinin üstündeki anahtar iki görünüm arasında geçer
+  (sayaçlarıyla); kategoriler açılıp kapanır ve durumu kalıcıdır. Araca sağ tıklayıp
+  "★ GSMG favorilerine ekle / ☆ … çıkar"; listeyi yeniden kurmaz, kaydırma yerinde kalır.
+  Arama kutusunda Enter ilk aracı açar, Shift+Enter reçeteye ekler, Aşağı ok listeye
+  geçer; listede Enter açar, Insert reçeteye ekler. Liste daraltılmışken (F7) Ctrl+K
+  **Hızlı ekle** kutusunu açar.
 - **🧪 Reçete / işlem ağacı:** araçları zincirleyip dallandırın. "+ Kök" yeni kök adım,
-  "⤷ Alt dal" seçili düğüme çocuk ekler (bir düğüme 2+ çocuk = dal); ağaçtaki her aracın
-  yanındaki **+** düğmesi ve sağ tık menüsü de ekler. Çocuk düğümün girdisi ebeveyninin
-  çıktısıdır. Düğüme tıklayınca girdisi/parametreleri/çıktısı ortada yüklenir ve
-  parametresi oradan düzenlenir; ↑ / ↓ taşır, ✕ Sil dalıyla birlikte siler. Hata veren
-  düğümün alt dalı çalışmaz: hatalı adım ağaçta ⚠ ile, çalışmayan alt adımlar soluk
-  "(üst adım hatalı — çalışmadı)" notuyla görünür; hata metni ve ipucu Çıktı'nın altındaki
-  **hata bandında** çıkar ("Hatayı kopyala"). Reçete kalıcıdır.
+  "⤷ Alt dal" seçili düğüme çocuk ekler (bir düğüme 2+ çocuk = dal); araç listesindeki
+  **+** ve reçetedeki araç seçici (Türkçe duyarsız tamamlama; Enter hedefe alt adım ekler)
+  da ekler. Açık aracı eklerken ekrandaki parametreler, başka aracı eklerken o aracın son
+  kullanılan parametreleri gelir. Çocuk düğümün girdisi ebeveyninin çıktısıdır.
+  - Ağaç iki sütunludur: **Adım** (yön, anahtar ve varsayılandan farklı ayarlar; uzun
+    değerin tamamı ipucunda) ve **Çıktı** (eş aralıklı; 4 096 karaktere kadar, fazlası
+    için toplam uzunluk notu — tamamı ortadaki Çıktı'dadır). "…" ile kısaltma yoktur.
+  - Düzenleme: **Çoğalt** (Ctrl+D; dalıyla çoğaltma menüde), **Üste ekle** (Ins),
+    **Sil** yalnız adımı siler (Del; alt adımlar yukarı bağlanır), **Dalıyla sil**
+    (Shift+Del), **Devre dışı bırak** (adım atlanır, üstü çizili görünür), Alt+↑ / Alt+↓
+    taşır. Reçete panelinde **Ctrl+Z / Ctrl+Y** her düzenlemeyi geri alır / yineler
+    (50 adım; parametre yazımı tek kayıt). "Reçeteyi boşalt…" da geri alınabilir.
+  - **Anahtar adaylarıyla dallandır…:** anahtarlı bir adımı, Pano'daki anahtar
+    adaylarından listede seçtiklerinizin her biriyle kardeş dal olarak çoğaltır (en çok 20;
+    isteğe bağlı alt dalıyla). **Kardeşleri
+    karşılaştır / Bu dalın yapraklarını karşılaştır** sonuçları tek tabloda gösterir.
+  - Magic raporunun altına adım eklenmez: bir adayı seçip **Reçete olarak aç** ile o
+    adayın adımları reçeteye kurulur (Tam Brute-Force adaylarında da aynı eylem vardır).
+    İkili dizi otomatik adaylarında **Uygula** o ayarı araca yazar.
+  - Hata veren düğümün alt dalı çalışmaz: hatalı adım ⚠ ile, çalışmayan alt adımlar
+    soluk "(üst adım hatalı — çalışmadı)" notuyla görünür; hata metni ve ipucu Çıktı'nın
+    altındaki **hata bandında** çıkar ("Hatayı kopyala").
+  - **Görünüm > Reçete konumu:** Altta / Yanda / Ayrı pencere. Reçete kalıcıdır.
 - **Girdi/çıktı istatistik satırı:** her kutunun altında karakter / harf / rakam /
   boşluk / satır / benzersiz karakter sayısı ve en sık karakter.
 - **★ Otomatik analiz (Magic):** girdiyi anahtarsız kodlama çözücülerinden (Base64/32/16/58/
@@ -31,25 +51,30 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   geçirir; her dal (ara sonuç iyi görünmese bile) bir sonraki katmanda genişletilir.
   Zincir derinliği 1–20 (varsayılan 3); arama zaman bütçelidir. Kaydırmalı şifreler
   (ROT13/Atbash/Caesar) ilk katmanda ve zincirin son adımı olarak denenir. Sonuçlar
-  okunabilirliğe göre sıralanır; bir adayın puanına ya da satır sonundaki «akış ›» işaretine tıklayınca **Çözüm akışı** penceresi adım adım
+  okunabilirliğe göre sıralanır; bir aday seçilince Girdiye taşı / Pano'ya / Kopyala o
+  adaya uygulanır; bir adayın puanına ya da satır sonundaki «akış ›» işaretine tıklayınca **Çözüm akışı** penceresi adım adım
   açılır. **Anahtarlı şifreler Magic'te denenmez** — onlar Tam Brute-Force'tadır.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
-  genişlik-önce, 4 safha boyunca geçirir. Anahtar adayları: Pano'daki tüm maddeler + (kutu
-  işaretliyse) genel anahtar; her safhanın kısa okunur çıktıları da sonraki safhada anahtar
+  genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"
+  işaretli maddeler + (kutu işaretliyse) genel anahtar; her derinliğin kısa okunur
+  çıktıları da sonraki derinlikte anahtar
   adayı olur, anahtardan md5/sha256 türetilmiş anahtarlar ve `parola = sha256hex(anahtar)`
-  da denenir. Pencere açılınca arama **kendiliğinden başlamaz**: aileleri seçip
-  **▶ Başlat**'a basın. Canlı döküm akar, **⏹ Durdur** o ana kadar bulunanları gösterir.
-  Sonuçlar iki bölümdedir: **OLASI ÇÖZÜMLER** (İngilizce-benzeri) ve **DİĞER OKUNUR
+  da denenir. Araç çubuğundan (Ctrl+B) açılan ayrı pencerede arama **hemen başlar**;
+  aileleri değiştirip **▶ Başlat** ile yeniden başlatabilirsiniz. Ana pencere çalışmaya
+  devam eder. Canlı döküm akar, **⏹ Durdur** o ana kadar bulunanları gösterir.
+  Sonuçlar iki bölümdedir: **ADAYLAR** (İngilizce-benzeri) ve **DİĞER OKUNUR
   ÇIKTILAR** (İngilizce olmayan ama okunur: anahtar, hex, kısa belirteç, Türkçe…).
   **Filtre** kutusu iki bölümde de arar. Aday metni hiçbir yerde "…" ile kısaltılmaz;
   uzun listeler sayfalanır ("sonrakiler ▸ / ◂ öncekiler"). "Sonuçları kopyala" filtreye
-  uyan TÜM adayları düz metin olarak kopyalar.
-- **🌀 Spiral görünüm:** "Spiral kodlama" seçiliyken çıkar; ızgarayı, spiral okuma yolunu
+  uyan TÜM adayları düz metin olarak kopyalar. Bir aday Girdiye, Pano'ya ya da
+  **Reçete olarak aç** ile reçeteye gönderilebilir.
+- **🌀 Spiral görünüm:** "Spiral kodlama" seçiliyken ayrı pencerede açılır; ızgarayı, spiral okuma yolunu
   (renk sırası, ⟳ / ⟲) ve iki okunuşu gösterir.
 - **İkili dizi → metin (çok yönlü):** "Otomatik tespit" modu sembol eşlemesi, bit sayısı,
   bit sırası ve matris okuma (satır / sütun / spiral ⟳ ⟲) seçeneklerinin hepsini deneyip
-  en okunur adayları sıralar; "Manuel" mod tek ayarı uygular.
+  en okunur adayları sıralar (tüm adaylar tabloda; **Uygula** o adayın ayarlarını
+  parametre paneline yazar); "Manuel" mod tek ayarı uygular.
 - **Genel anahtar:** kutu işaretli ve metin boş değilse anahtar/parola alanı olan her
   araca ve reçete adımına **bağ** ile gider: bağlı alan salt okunur olur ve genel anahtarı
   gösterir, alanın yanındaki 🔗 düğmesi bağı çözer (o araç / adım kendi anahtarını kullanır;
@@ -67,11 +92,17 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 - **Çıktıda arama ve seçim:** Ctrl+F arama çubuğunu açar (F3 / Shift+F3 sonraki /
   önceki); **Satır kaydır** (Görünüm) kalıcıdır. Çıktıda metin seçiliyken Kopyala,
   Pano'ya ve Girdiye taşı yalnız seçimle çalışır ("Seçimi kopyala"…).
-- **📌 Pano:** girdiden/çıktıdan seçili metni "📌 Panoya" ya da sürükle-bırak ile
-  biriktirin, yanına not alın; "↦ Girdiye" ve "↦ Gen.anahtar" ile geri kullanın. Diske
-  kaydolur.
+- **📌 Pano:** girdiden/çıktıdan seçili metni "Pano'ya" düğmesiyle ya da sürükle-bırak ile
+  biriktirin. "Pano'ya" düğmesiyle ya da bir adaydan eklenen madde nereden geldiğini (araç
+  ve ayarları ya da reçete yolu) not olarak taşır; aynı metin ikinci kez eklenmez (kart
+  vurgulanır). Kartlardan **Girdiye**,
+  **Anahtar yap** ve "•••" menüsünden açık aracın bir alanına gönderilir. "anahtar adayı"
+  işareti Tam Brute-Force ve dallandırmada kullanılır. Silinen madde durum çubuğundaki
+  **Geri al** ile döner. Başlık madde ve anahtar adayı sayısını gösterir. Diske kaydolur.
 - **Sabit metin** aracı: girdiden bağımsız, yazılan metni döndürür (reçetede bir ara
   sonucu sabitlemek için).
+- **Görünüm:** **Tema** (Sistem / Açık / Koyu), girdi ve çıktı yazı boyutu (Ctrl+tekerlek,
+  Ctrl++ / Ctrl+- / Ctrl+0); ikisi de kalıcıdır.
 - Girdi kısayolları (BÜYÜK/küçük harf, boşluk sil; Ctrl+Z ile geri alınır), parametre
   sıfırlama, pencere/oturum durumunun kalıcılığı (bkz. *Gizlilik / kalıcı veri*) ve
   GitHub'dan **güncelleme denetimi**.
@@ -133,8 +164,10 @@ ve kapalı güncelleme denetimi kullanır; gerçek ayarlarınıza ve panonuza do
 **Klavye kısayolları:** Ctrl+Enter çalıştır · Ctrl+Shift+Enter aracı reçeteye ekle ·
 Ctrl+L Yazarken çalıştır · Ctrl+B Tam Brute-Force · Ctrl+K araç ara · Ctrl+G genel anahtar ·
 Ctrl+F çıktıda ara · Ctrl+Shift+G çıktıyı girdiye taşı · Ctrl+Shift+P Pano'ya ·
-Ctrl+Shift+C çıktıyı kopyala · F7 araç listesi · F9 Pano · Esc aramayı temizle / adım
-modundan çık. Reçete ağacında: Del adımı sil, Alt+↑ / Alt+↓ taşı.
+Ctrl+Shift+C çıktıyı kopyala · F7 araç listesi · F9 Pano · Ctrl++ / Ctrl+- / Ctrl+0 yazı
+boyutu · Esc aramayı temizle / adım modundan çık. Reçete ağacında: Ctrl+D çoğalt, Ins
+üste ekle, Del adımı sil, Shift+Del dalıyla sil, Alt+↑ / Alt+↓ taşı; reçete panelinde
+Ctrl+Z / Ctrl+Y geri al / yinele.
 
 ## Kapsanan araçlar
 
@@ -153,6 +186,13 @@ modundan çık. Reçete ağacında: Del adımı sil, Alt+↑ / Alt+↓ taşı.
 - **Klasik:** Caesar, Atbash, Affine, Vigenère, Beaufort, Autokey, Gronsfeld,
   basit yerine koyma, Rail Fence, sütun transpozisyonu, Scytale, Polybius,
   Bifid, Trifid, ADFGVX, Playfair, Four-square, Hill, Straddling checkerboard.
+  - **Straddling checkerboard:** tahta ya anahtar + iki boş sütunla kurulur ya da
+    **Tablo** alanına satır satır yazılır: üst satırda 10 hücre (boş sütunlar `.`, `-` ya
+    da `—` ile; hücreler bitişik ya da boşlukla ayrılmış yazılabilir), her boş sütun rakamı
+    için bir satır (`1: …` gibi önek isteğe bağlı; `0123456789`
+    başlık satırı atlanır). Kompakt anahtarda `.` ve `/` kullanılmayan hücreyi tutar
+    (`ETAONRISBCDFGHJKLMPQUVWXYZ./` gibi, boş sütunlar 2 ve 6). Kullanılmayan hücre çıktıda hiç görünmez; Decode
+    bilinmeyen kod için `?` yazar, Encode tahtada olmayan karakteri atar.
 - **Bit işlemleri:** XOR (anahtarlı + tek bayt brute-force), NOT, AND/OR, döndürme,
   mod-256 toplama/çıkarma, ters çevirme.
 - **Modern:** AES (ECB/CBC/CFB/CFB8/OFB/CTR/GCM), DES, 3DES, Blowfish, CAST5
@@ -183,7 +223,7 @@ saklar. Anahtar/parola alanları maskelenmez ve kalıcılıktan hariç tutulmaz;
 
 | Ne | Nerede |
 |---|---|
-| Pencere/bölme durumu, Yazarken çalıştır ve genel anahtar kutusu, genel anahtar bağı çözülmüş araçlar, satır kaydırma, **genel anahtar metni**, son araç ve **son aracın parametreleri** (anahtar/parola dahil), seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
+| Pencere/bölme durumu, reçete konumu, araç listesi görünümü ve kapalı kategoriler, tema, yazı boyutu, Yazarken çalıştır ve genel anahtar kutusu, genel anahtar bağı çözülmüş araçlar, satır kaydırma, **genel anahtar metni**, son araç ve **son aracın parametreleri** ve **her aracın son kullanılan parametreleri** (anahtar/parola dahil), ayrı reçete penceresinin konumu, seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
 | Pano maddeleri ve notları | `%USERPROFILE%\.crypto_toolbox\pinboard.json` (bozuk dosya bulunursa aynı klasörde `pinboard.json.bak` / zaman damgalı `.bak` yedeği bırakılır; "Panoyu boşalt…" da silmeden önce aynı yedeği alır) |
 | İlk açılışta (v1.27.0 ve sonrası) bir kez alınan ayar yedeği — yukarıdaki kayıt defteri değerlerinin kopyası, anahtar/parola içerebilir | `%USERPROFILE%\.crypto_toolbox\settings_backup.json` (taşınabilir kipte o klasörde; silinmesi güvenlidir) |
 | Beklenmeyen hata dökümleri (girdi/anahtar parçaları içerebilir) | `%USERPROFILE%\.crypto_toolbox\error.log` (1 MB'ı aşınca `error.log.old`) |
@@ -246,6 +286,11 @@ Taşınabilir kipte yalnız `CRYPTO_TOOLBOX_HOME` klasöründeki dosyaları silm
   artık genel anahtarı alır.
 - **Hata çıktısı:** hata artık "[HATA] …" metni olarak Çıktı'ya yazılmaz; çıktı boş kalır,
   hata bantta görünür.
+- **Devre dışı adım (v1.29.0):** devre dışı bırakılan adım reçetede kayıtlıdır. Reçete
+  v1.28.0'da açılırsa adım yine atlanır ama bunu gösteren bir işaret yoktur; v1.27.0 ve
+  öncesi bu adımı çalıştırır.
+- **Magic raporunun altı (v1.29.0):** arayüzden adım eklenmez; eski reçetelerdeki böyle
+  adımlar çalışmaya devam eder.
 - Kayıtlı parametreler açılışta parametre türüne zorlanır ve alan aralığına kırpılır;
   artık var olmayan araçların düğümleri atlanır.
 

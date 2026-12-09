@@ -194,8 +194,20 @@ class ConditionDeclarationsTest(unittest.TestCase):
         self.assertNotIn("offset", allv)
         self.assertTrue({"stride", "mode", "ignore_ws"} <= one & allv)
 
+    def test_straddling_board_hides_key_and_blank_columns(self):
+        from core.ops.classical import StraddlingCheckerboardOp
+        prms = {p.name: p for p in StraddlingCheckerboardOp().params()}
+        empty = {p.name: p.default for p in prms.values()}
+        filled = dict(empty, board="ET.AON.RIS\nBCDFGHJKLM\nPQUVWXYZ./")
+        for name in ("key", "blank1", "blank2"):
+            self.assertTrue(is_active(prms[name], empty), name)
+            self.assertFalse(is_active(prms[name], filled), name)
+        self.assertTrue(is_active(prms["board"], empty))
+        self.assertTrue(is_active(prms["board"], filled))
+
     def test_other_tools_have_no_conditions_without_declaration(self):
-        declared = {"İkili dizi → metin (çok yönlü)", "Süzme / ayrıştırma (her N'inci)"}
+        declared = {"İkili dizi → metin (çok yönlü)", "Süzme / ayrıştırma (her N'inci)",
+                    "Straddling checkerboard"}
         declared |= {cls().name for cls in BLOCK_OPS}
         for op in build_registry().all():
             if op.name in declared:

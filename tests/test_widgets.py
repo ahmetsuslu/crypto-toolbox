@@ -304,7 +304,7 @@ class RichOutputTest(unittest.TestCase):
                 self.ro.set_brute_results(res, filt)
                 self.assertEqual(len(self._candidate_lines()), 2 * _MAX_SHOWN)
                 heads = [ln for ln in self.ro.toPlainText().split("\n")
-                         if ln.startswith(("OLASI ÇÖZÜMLER", "DİĞER OKUNUR"))]
+                         if ln.startswith(("ADAYLAR", "DİĞER OKUNUR"))]
                 self.assertEqual(len(heads), 2)
                 for h in heads:
                     self.assertIn(str(n), h, "toplam sayı başlıkta yazmalı")
@@ -326,7 +326,7 @@ class RichOutputTest(unittest.TestCase):
                 for ln, t in zip(lines, texts):
                     self.assertTrue(ln.endswith(t), "gösterilen adayın metni tam olmalı")
                 self.assertNotIn("…", self.ro.toPlainText())
-                head = next(ln for ln in self.ro.toPlainText().split("\n") if ln.startswith("OLASI ÇÖZÜMLER"))
+                head = next(ln for ln in self.ro.toPlainText().split("\n") if ln.startswith("ADAYLAR"))
                 self.assertIn(f"ilk {len(lines)}", head)
         # tek bir dev aday bile olsa en az biri TAM gösterilir
         huge = "Q" * (_MAX_SHOWN_CHARS * 2) + " son"
@@ -334,7 +334,7 @@ class RichOutputTest(unittest.TestCase):
         self.assertTrue(self._candidate_lines()[0].endswith(huge))
 
     # ------------------------------- sayfa bağlantıları (sınır yüzünden çizilmeyen adaylar)
-    def _head(self, title="OLASI ÇÖZÜMLER"):
+    def _head(self, title="ADAYLAR"):
         return next(ln for ln in self.ro.toPlainText().split("\n") if ln.startswith(title))
 
     def _page_links(self, label, key=None):
@@ -570,9 +570,9 @@ class RichOutputTest(unittest.TestCase):
                 self.assertFalse(self.ro.textCursor().hasSelection(), "gezinme satırında kelime/satır seçilmemeli")
                 self.assertEqual(self._first_shown(), 4)
         # gezinme satırı DIŞINDA çift tıklama eskisi gibi kelime seçer
-        x0, x1, y = self._char_box(self.ro.toPlainText().index("OLASI ÇÖZÜMLER") + 2)
+        x0, x1, y = self._char_box(self.ro.toPlainText().index("ADAYLAR") + 2)
         self._rapid_clicks(QPoint((x0 + x1) // 2, y), 2)
-        self.assertEqual(self.ro.textCursor().selectedText(), "OLASI")
+        self.assertEqual(self.ro.textCursor().selectedText(), "ADAYLAR")
 
     def test_page_link_click_counts_even_when_qt_takes_it_as_a_triple_click(self):
         self._paged_brute()
@@ -593,7 +593,7 @@ class RichOutputTest(unittest.TestCase):
         self.assertTrue(self.ro.textCursor().hasSelection(), "senaryo: başlıkta çift tık kelime seçmeli")
         self.assertEqual(self._first_shown(), 4, "bağlantının dışındaki çift tık sayfa değiştirmemeli")
         self._mouse(QEvent.MouseButtonPress, on, Qt.LeftButton, Qt.LeftButton)
-        self.assertIn("OLASI ÇÖZÜMLER", self.ro.textCursor().selectedText(),
+        self.assertIn("ADAYLAR", self.ro.textCursor().selectedText(),
                       "senaryo: Qt basışı üçlü tık sayıp satırı seçmeli")
         self._mouse(QEvent.MouseButtonRelease, on, Qt.LeftButton, Qt.NoButton)
         _env.pump(20)
@@ -638,13 +638,13 @@ class RichOutputTest(unittest.TestCase):
         self.ro._show_page(*self._page_links("sonrakiler")[0][2])        # 2. sayfa
         _env.pump(20)
         pos = self._link_point("sonrakiler")
-        x0, x1, y = self._char_box(self.ro.toPlainText().index("OLASI ÇÖZÜMLER") + 2)
+        x0, x1, y = self._char_box(self.ro.toPlainText().index("ADAYLAR") + 2)
         self._click(QPoint((x0 + x1) // 2, y))              # imleci başlık satırına koy (tıklanabilir değil)
         self.assertEqual(self._first_shown(), 4)
         for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
             self._mouse(kind, pos, Qt.LeftButton, buttons, Qt.ShiftModifier)
         self.assertEqual(self._first_shown(), 4, "Shift+tık seçimi uzatır; sayfa değiştirmemeli")
-        self.assertIn("ÇÖZÜMLER", self.ro.textCursor().selectedText())
+        self.assertIn("AYLAR (", self.ro.textCursor().selectedText())
         self._mouse(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
         self._mouse(QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, Qt.ShiftModifier)
         self.assertEqual(self._first_shown(), 4)
@@ -715,13 +715,13 @@ class RichOutputTest(unittest.TestCase):
         self.assertEqual(lines[0], "  [ 90.0%] ROT13:  ranked text 0 abc")
         for junk in ("sonrakiler", "öncekiler", " daha", "gösteriliyor", "…"):
             self.assertNotIn(junk, text)
-        self.assertTrue(text.startswith("TAM BRUTE-FORCE SONUÇLARI\n  Anahtar havuzu: 2  ·  safha: 4\n"))
+        self.assertTrue(text.startswith("TAM BRUTE-FORCE SONUÇLARI\n  Anahtar havuzu: 2  ·  derinlik: 4\n"))
         self.assertIn("\n  Uzunluk: 5 karakter\n  Taranan düğüm: 9\n", text)
-        self.assertIn("\nOLASI ÇÖZÜMLER (26 aday · puana ya da «akış ›» işaretine tıkla → tüm akış)\n", text)
+        self.assertIn("\nADAYLAR (26 aday · puana ya da «akış ›» işaretine tıkla → tüm akış)\n", text)
         self.assertIn("\nDİĞER OKUNUR ÇIKTILAR (724 aday · puana ya da «akış ›» işaretine tıkla → tüm akış)\n", text)
         self.assertIn("\n  • Hex: abc\n", text)
         self.assertIn("\n  • Base32  (bu girdiye uygulanamadı)\n", text)
-        self.assertLess(text.index("OLASI ÇÖZÜMLER"), text.index("DİĞER OKUNUR"))
+        self.assertLess(text.index("ADAYLAR"), text.index("DİĞER OKUNUR"))
         self.assertLess(text.index("DİĞER OKUNUR"), text.index("İLK TUR"))
 
     def test_brute_plain_text_applies_the_active_filter(self):
@@ -735,7 +735,7 @@ class RichOutputTest(unittest.TestCase):
         self.assertTrue(all("abc" in ln.lower() for ln in lines))
         self.assertIn(long, text)
         hint = "puana ya da «akış ›» işaretine tıkla → tüm akış"
-        self.assertIn(f"\nOLASI ÇÖZÜMLER — filtre: 'abc'  ({n_ranked} eşleşme · {hint})\n", text)
+        self.assertIn(f"\nADAYLAR — filtre: 'abc'  ({n_ranked} eşleşme · {hint})\n", text)
         self.assertIn(f"\nDİĞER OKUNUR ÇIKTILAR — filtre: 'abc'  ({n_other} eşleşme · {hint})\n", text)
         self.assertNotIn("İLK TUR", text, "filtre varken ilk tur dökümü ekranda da yok")
         for junk in ("sonrakiler", " daha", "gösteriliyor"):
@@ -823,8 +823,8 @@ class RichOutputTest(unittest.TestCase):
                     self.assertLess(other.index(self._ORDER_NOTE), other.index("  ["),
                                     f"{name}: not adaylardan önce gelmeli")
                     self.assertEqual(text.count(self._ORDER_NOTE), 1, name)
-                    self.assertNotIn(self._ORDER_NOTE, self._section(text, "OLASI ÇÖZÜMLER", "DİĞER OKUNUR"),
-                                     f"{name}: 'olası çözümler' yüzdesi gerçek skor; not orada olmamalı")
+                    self.assertNotIn(self._ORDER_NOTE, self._section(text, "ADAYLAR", "DİĞER OKUNUR"),
+                                     f"{name}: 'adaylar' yüzdesi gerçek skor; not orada olmamalı")
         # aday satır biçimi değişmez
         self.ro.set_brute_results(res)
         self.assertTrue(self._plain_candidates(self.ro.brute_plain_text())[-1].endswith(" other 723"))

@@ -355,6 +355,7 @@ class HiddenMinimumSourcesTest(_Base):
         self.assertEqual(d.shown_text(), full)
 
     def test_tool_items_have_full_name_tooltips(self):
+        self.w.view_switch.set_view("all")          # UX planı Aşama 7: kategoriler Tümü'nde
         it = self.w.tree.topLevelItem(0).child(0)
         name = it.data(0, Qt.UserRole)
         op = self.w.registry.get(name)
@@ -363,7 +364,7 @@ class HiddenMinimumSourcesTest(_Base):
             self.assertIn(op.description.strip(), it.toolTip(0))
         cat = self.w.tree.topLevelItem(self.w.tree.topLevelItemCount() - 1)
         for j in range(cat.childCount()):
-            self.assertTrue(cat.child(j).toolTip(0).startswith(cat.child(j).text(0)))
+            self.assertTrue(cat.child(j).toolTip(0).startswith(cat.child(j).data(0, Qt.UserRole)))
 
     def test_stats_use_theme_size_and_color(self):
         from gui import theme
@@ -614,9 +615,11 @@ class FocusChainTest(_Base):
         return stops
 
     def test_plus_buttons_take_no_focus(self):
-        it = self.w.tree.topLevelItem(0).child(0)
-        plus = self.w.tree.itemWidget(it, 1)
-        self.assertEqual(plus.focusPolicy(), Qt.NoFocus)
+        # UX planı Aşama 7: '+' çizilir (PlusDelegate); satırda odak alan düğme yoktur
+        from PySide6.QtWidgets import QPushButton
+        self.assertEqual(self.w.tree.findChildren(QPushButton), [])
+        it = self.w.tree.topLevelItem(0)
+        self.assertIsNone(self.w.tree.itemWidget(it, 1))
         self.assertTrue(self.w.input.tabChangesFocus())
 
     def test_chain_is_short_and_input_leads_to_first_param(self):
@@ -794,16 +797,17 @@ class ConfirmTest(_Base):
         self.assertEqual(q.call_count, 0)
 
     def test_delete_button_with_subtree_asks(self):
+        # UX planı Aşama 6b: "Dalıyla sil…" (Shift+Del) sorar; "Sil" (Del) yalnız adımı siler
         from PySide6.QtWidgets import QMessageBox
         self.select_node(self.root)
         with self.ask(QMessageBox.No) as q:
-            self.w.step_del.click()
+            self.w.act_step_del_branch.trigger()
         self.assertEqual(q.call_count, 1)
         self.assertIn("«ROT13» ve altındaki 2 adım silinecek", q.call_args.args[2])
         self.assertIn(self.root, self.w.recipe)
         self.select_node(self.root)
         with self.ask(QMessageBox.Yes):
-            self.w.step_del.click()
+            self.w.act_step_del_branch.trigger()
         self.assertNotIn(self.root, self.w.recipe)
 
     def test_delete_leaf_does_not_ask(self):
@@ -827,7 +831,7 @@ class ConfirmTest(_Base):
         with mock.patch.object(mw, "QMenu", FakeMenu):
             self.w._recipe_menu(pos)
         self.assertEqual(len(menus), 1)
-        act = next(a for a in menus[0].actions() if a.text().startswith("✕ Sil"))
+        act = next(a for a in menus[0].actions() if a.text().startswith("Dalıyla sil"))
         with self.ask(QMessageBox.No) as q:
             act.trigger()
         self.assertEqual(q.call_count, 1)
@@ -923,7 +927,7 @@ class OldNamesClickableTest(_Base):
              "add_root_btn", "add_child_btn", "to_upper_btn", "to_lower_btn", "strip_ws_btn",
              "pin_in_btn", "reset_btn", "target_root_btn", "clear_btn")
     #: UX planı Aşama 4: yalnız adım seçiliyken etkin (tek yerden etkinlik: _refresh_actions)
-    STEP_NAMES = ("step_del", "step_up", "step_down")
+    STEP_NAMES = ("step_up", "step_down", "step_dup", "step_del")
 
     def test_names_resolve_and_click(self):
         from PySide6.QtWidgets import QMessageBox
@@ -956,6 +960,8 @@ class OldNamesClickableTest(_Base):
         self.assertFalse(self.w.spiral_btn.isEnabled())
         # v1.28.0: parametresiz araçta "Sıfırla" kapalıdır; parametreli araçla sınanır
         self.assertFalse(self.w.reset_btn.isEnabled())
+        # "Sil" (Del) çoğaltılan adımı sildi: ekleme hedefi yeniden bir adım olsun
+        self.w._select_step(self.w.recipe[0])
         self.w._select_tool_by_name("Caesar / ROT-N")
         self.assertFalse(self.w.target_root_btn.isHidden())
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No), \

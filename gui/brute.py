@@ -132,7 +132,7 @@ class BruteWorker(QThread):
         reason = _stop_reason(res, self.isInterruptionRequested())
         n_other = len(res.get("other") or [])
         self.log.emit(_STOP_TEXT[reason][0]
-                      + f"{len(res.get('ranked', []))} olası çözüm"
+                      + f"{len(res.get('ranked', []))} aday"
                       + (f" + {n_other} diğer okunur çıktı" if n_other else "")
                       + " (o ana kadar).")
         self.done.emit(res)
@@ -381,12 +381,12 @@ class BruteForceDialog(ToolWindow):
         self._clock.start()
 
     def _summary(self, r, interrupted):
-        """Bitiş özeti: aday sayıları, anahtar havuzu, safha, taranan düğüm, bitiş nedeni."""
+        """Bitiş özeti: aday sayıları, anahtar havuzu, derinlik, taranan düğüm, bitiş nedeni."""
         n_other = len(r.get("other") or [])
         nodes = r.get("nodes")
-        return (f"Bitti · {len(r.get('ranked', []))} olası çözüm"
+        return (f"Bitti · {len(r.get('ranked', []))} aday"
                 + (f" · {n_other} diğer okunur çıktı" if n_other else "")
-                + f" · anahtar havuzu {len(r.get('keys', []))} · {r.get('depth', '-')} safha"
+                + f" · anahtar havuzu {len(r.get('keys', []))} · {r.get('depth', '-')} derinlik"
                 + (f" · {nodes} düğüm tarandı" if isinstance(nodes, int) else "")
                 + " · " + _STOP_TEXT[_stop_reason(r, interrupted)][1])
 
