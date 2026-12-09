@@ -102,6 +102,11 @@ def finals(res, which="ranked"):
     return [steps[-1][2] for _sc, steps in res.get(which, [])]
 
 
+def kept(res):
+    """Magic'te silinmeyen tüm adaylar: anlamlı (ranked) + diğer okunur çıktılar (other)."""
+    return finals(res) + finals(res, "other")
+
+
 def chain_of(res, text, which="ranked"):
     for _sc, steps in res.get(which, []):
         if steps[-1][2] == text:
@@ -253,19 +258,21 @@ class MagicTest(unittest.TestCase):
         st = magic("SGVsbG8gV29ybGQ=")
         self.assertEqual(st["ranked"][0][1][-1][2], "Hello World")
 
+    # v1.30: anlam eşiğinin (meaning ≥ 0.45) altındaki okunur çıktılar silinmez, "diğer okunur
+    # çıktılar" (other) bölümüne gider; bu testler adayın KORUNDUĞUNU sınar (ranked + other).
     def test_mostly_readable_legacy_text_is_kept(self):
         # cp1254 kodlu Türkçe: UTF-8 çözümünde birkaç U+FFFD çıkar ama metin okunur → aday kalmalı
         raw = "Bugün hava çok güzel, yarın da öyle olacak".encode("cp1254")
         expect = raw.decode("utf-8", "replace")
         self.assertIn("\ufffd", expect)
-        self.assertIn(expect, finals(magic(base64.b64encode(raw).decode("ascii"))))
+        self.assertIn(expect, kept(magic(base64.b64encode(raw).decode("ascii"))))
 
     def test_short_legit_decode_of_short_input_is_kept(self):
-        self.assertIn("hi", finals(magic("aGk=")))
+        self.assertIn("hi", kept(magic("aGk=")))
 
     def test_clean_non_english_decode_is_still_a_candidate(self):
         # anahtar/hex gibi dil-dışı ama temiz çıktılar aday kalmalı
-        self.assertIn(BTCSEED, finals(magic(b64(BTCSEED))))
+        self.assertIn(BTCSEED, kept(magic(b64(BTCSEED))))
 
     def test_base64_then_rot13_is_found(self):
         enc = b64(rot13(SECRET))
@@ -841,7 +848,8 @@ class StepNamesTest(unittest.TestCase):
         for text in ("Uryyb%20Jbeyq", b64(rot13(SECRET)), "abababaaabbabaaaabbaabab"):
             st = magic(text)
             used |= {self.tool_of(label) for label, _r in st["sweep"]}
-            used |= {step[0] for _sc, steps in st["ranked"] for step in steps}
+            for which in ("ranked", "other"):
+                used |= {step[0] for _sc, steps in st.get(which, []) for step in steps}
         self.assertEqual(sorted(used - self.names), [])
         self.assertIn("URL kodlama", used)
 

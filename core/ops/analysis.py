@@ -559,6 +559,10 @@ def _short(t):
 #: Otomatik analizde p["specs"].
 STEP_SPECS = True
 
+#: Otomatik analiz (Magic) v1.30 puanlaması: anlam puanı (core/ops/scoring.py) ile `ranked`
+#: (meaning ≥ 0.45) ve `other` (okunur ama eşik altı) ayrımı. False → v1.29 davranışı.
+MAGIC_SCORING_V2 = True
+
 _DEFAULTS = {}      # araç adı → params() varsayılanları + eski davranış değerleri
 
 
@@ -759,11 +763,53 @@ class AutoAnalyzeOp(Operation):
             profile.append(f"Index of Coincidence: {ic:.4f} → {hint}")
 
         best = {}   # metin -> (steps, skor) ; steps = [(algo, parametre, sonuç[, kayıt]), ...]
+        other = {}  # okunur ama anlam eşiğinin altında: metin -> (steps, skor)  (v2)
         specs = STEP_SPECS if p.get("specs") is None else bool(p.get("specs"))
         spec_cache = {}     # (araç, parametreler) → ortak kayıt sözlüğü (bkz. _spec_record)
         base_en = _english_score(s)
+        v2 = MAGIC_SCORING_V2 if p.get("scoring_v2") is None else bool(p.get("scoring_v2"))
+        if v2:
+            from .scoring import (meaning as _meaning, lang_score as _lang, magic_rank,
+                                  MEANING_MIN, sample as _sample)
+            base_lang = _lang(_sample(s))
+
+        def record_v2(steps, text, is_shift=False, perm=False):
+            """Aday kaydı (v2): anlam puanı ≥ eşik → ranked, okunur ama altında → other.
+            Hiçbir okunur aday silinmez; yalnız kaydırmalı şifrenin İngilizce/Türkçe'ye
+            dönüşmeyen çıktısı (her harf-metnine uygulanır) aday değildir."""
+            if not text or text == s:
+                return
+            if len(text.strip()) < 3 and len(s) > 8:
+                return
+            pr = _printable_ratio(text)
+            if pr < 0.6:
+                return
+            m = _meaning(text, perm)
+            if is_shift and m < max(MEANING_MIN, base_lang + 0.05):
+                return
+            if pr < 0.8 and m < 0.3 and "\ufffd" in text:
+                return
+            rd = _readable_ratio(_sample(text))
+            n = len(steps)
+            # Çok kısa metnin kaydırması (ör. 'bhe' → ROT13 'our') tesadüfen sözcük olur:
+            # aday sayılır ama `ranked`a değil `other`a girer.
+            short_shift = is_shift and sum(c.isalpha() for c in text) < 6
+            if m >= MEANING_MIN and not short_shift:
+                sc = magic_rank(rd, m, n)
+                prev = best.get(text)
+                if prev is None or sc > prev[1]:
+                    best[text] = (steps, sc)
+                    other.pop(text, None)
+            elif text not in best:
+                # az adımlı önde, sonra daha okunur olan (dil puanı ayırt edici değil)
+                sc = 0.5 * max(0.0, rd - _OTHER_STEP_PENALTY * (n - 1))
+                prev = other.get(text)
+                if prev is None or sc > prev[1]:
+                    other[text] = (steps, sc)
 
         def record(steps, text, is_shift=False):
+            if v2:
+                return record_v2(steps, text, is_shift)
             if not text or text == s:
                 return
             # Çöp: girdiye göre çok kısa (1–2 karakterlik) çıktı aday değildir
@@ -843,14 +889,22 @@ class AutoAnalyzeOp(Operation):
 
         ranked = sorted([(sc, steps) for _txt, (steps, sc) in best.items()],
                         key=lambda x: (-x[0], len(x[1])))
+        other_ranked = sorted([(sc, steps) for _txt, (steps, sc) in other.items()],
+                              key=lambda x: (-x[0], len(x[1])))
         if specs:
             ranked = _resolve_specs(ranked)
+            other_ranked = _resolve_specs(other_ranked)
         note = (f"Girdi zaten anlamlı metin görünüyor (okunabilirlik %{base_en*100:.0f})."
                 if base_en >= 0.5 else "")
-        # "brute" ve "top" eski tüketiciler için sabit durur: Magic anahtarlı/parametrik
-        # deneme yapmaz (o iş Tam Brute-Force'tadır) ve aday listesini kırpmaz.
-        return {"empty": False, "profile": profile, "note": note,
-                "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None}
+        # "brute" ve "top" eski tüketiciler için sabit durur: Magic aday listesini kırpmaz.
+        st = {"empty": False, "profile": profile, "note": note,
+              "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None}
+        if v2:
+            from .scoring import score_parts as _parts
+            st["other"] = other_ranked
+            # puan dökümü (yalnız ranked adaylar için; anahtar = son çıktı metni)
+            st["score_parts"] = {steps[-1][2]: _parts(steps[-1][2]) for _sc, steps in ranked}
+        return st
 
     @staticmethod
     def _format(st):
@@ -866,6 +920,13 @@ class AutoAnalyzeOp(Operation):
             for score, steps in st["ranked"]:
                 final = steps[-1][2]
                 out.append(f"[{score*100:5.1f}%] {_short(final)}")
+                for i, (algo, params, res, *_rest) in enumerate(steps, 1):
+                    pstr = f" [{params}]" if params and params != "—" else ""
+                    out.append(f"      {i}. {algo}{pstr} → {_short(res)}")
+        if st.get("other"):
+            out += ["", f"=== DİĞER OKUNUR ÇIKTILAR ({len(st['other'])}) ==="]
+            for score, steps in st["other"]:
+                out.append(f"[{score*100:5.1f}%] {_short(steps[-1][2])}")
                 for i, (algo, params, res, *_rest) in enumerate(steps, 1):
                     pstr = f" [{params}]" if params and params != "—" else ""
                     out.append(f"      {i}. {algo}{pstr} → {_short(res)}")

@@ -558,6 +558,16 @@ class RichOutput(QTextEdit):
             for score, steps in items:
                 self._render_candidate(score, steps)
 
+        other = st.get("other") or []
+        if other:
+            # v1.30: anlam puanı eşiğin altında kalan okunur çıktılar silinmez, burada listelenir
+            self._w("\nDİĞER OKUNUR ÇIKTILAR  ", head)
+            self._w(f"({len(other)} aday · {_CLICK_HINT})\n", hint)
+            self._w("  (anlam puanı düşük ama okunur: kısa metin, anahtar, ara çıktı, başka dil vb.; "
+                    "sıra: okunurluğu yüksek ve az adımlı olan önce, yüzde bir olasılık değildir)\n", hint)
+            for score, steps in other:
+                self._render_candidate(score, steps)
+
         if st.get("sweep"):
             self._render_sweep(st["sweep"])
 
