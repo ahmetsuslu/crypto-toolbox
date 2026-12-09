@@ -575,21 +575,27 @@ def _op_values(op, kw):
     return vals
 
 
-def _spec_record(op, kw, cache=None):
+def _spec_record(op, kw, cache=None, extra=None):
     """Adımın kayıt sözlüğü {"op", "values"}. `cache` (arama başına bir sözlük) verilirse aynı
     araç + aynı parametreler için AYNI sözlük döner: yüz binlerce düğümlü aramada adım başına
     TAM parametre sözlüğü kopyası tutulmaz (bellek). Kayıt bu yüzden salt-okunurdur; tüketici
-    değiştirecekse (ör. reçete düğümüne alırken) `dict(rec["values"])` ile kopyalamalı."""
+    değiştirecekse (ör. reçete düğümüne alırken) `dict(rec["values"])` ile kopyalamalı.
+
+    extra: kayda eklenen bilgi alanları (ör. anahtarlı adımda `key_origin` = kullanıcının
+    anahtarı, `derive` = 'raw'|'md5'|'sha256'|'sha256hex'). Bunlar reçete kaydına girmez:
+    tüketiciler yalnız "op" ve "values" alanlarını kullanır."""
     k = None
     if cache is not None:
         try:
-            k = (op.name, tuple(kw.items()))
+            k = (op.name, tuple(kw.items()), tuple(extra.items()) if extra else None)
             hit = cache.get(k)
         except TypeError:           # hash'lenemeyen parametre değeri: paylaşımsız
             k = hit = None
         if hit is not None:
             return hit
     rec = {"op": op.name, "values": _op_values(op, kw)}
+    if extra:
+        rec.update(extra)
     if k is not None:
         cache[k] = rec
     return rec
@@ -604,14 +610,15 @@ class _Pending:
 
 
 def _make_step(name, params, out, spec, src, cache=None):
-    """Adım demeti. spec = (araç, verilen parametreler, kesin mi) ya da None (üçlü kalır).
+    """Adım demeti. spec = (araç, verilen parametreler, kesin mi[, ek alanlar]) ya da None
+    (üçlü kalır).
 
     Kesin kayıt (araç aynı parametrelerle zaten çalıştırıldı) doğrudan kayıt sözlüğü olur;
-    ötekiler `_resolve_specs` ile doğrulanır. cache: bkz. `_spec_record`."""
+    ötekiler `_resolve_specs` ile doğrulanır. cache ve ek alanlar: bkz. `_spec_record`."""
     if spec is None:
         return (name, params, out)
-    op, kw, exact = spec
-    rec = _spec_record(op, kw, cache)
+    op, kw, exact = spec[:3]
+    rec = _spec_record(op, kw, cache, spec[3] if len(spec) > 3 else None)
     if exact:
         return (name, params, out, rec)
     return (name, params, out, _Pending(op, rec, src))
@@ -955,6 +962,203 @@ def _divisors(n):
     return small + large[::-1]
 
 
+#: Otomatik analizin (Magic) hafif anahtarlı katmanında denenen aileler (bkz. _keyed_candidates).
+#: Tam Brute-Force bunun yerine GUI onay kutularındaki tüm aileleri (families=None) dener.
+MAGIC_KEYED_FAMILIES = frozenset({"classical_light", "xor", "aes", "openssl"})
+
+
+class _KeyedCtx:
+    """Anahtarlı aday üreticisinin bağlamı.
+
+    Araç örnekleri arama başına YENİ kurulur (iş parçacıkları arasında paylaşılmaz); `on(aile)`
+    ailenin açık olup olmadığını söyler (Tam Brute-Force onay kutuları); `digests(anahtar)`
+    hash-türetilmiş anahtarları anahtar başına bir kez hesaplar."""
+
+    def __init__(self, on=None):
+        from .classical import (VigenereOp, BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
+                                 PlayfairOp, FourSquareOp, ColumnarOp, ADFGVXOp, SubstitutionOp,
+                                 StraddlingCheckerboardOp)
+        from .bitwise import XOROp
+        try:
+            from .modern import AESOp, OpenSSLAESOp, _HAVE
+            osl = OpenSSLAESOp() if _HAVE else None
+        except Exception:
+            AESOp, OpenSSLAESOp, _HAVE, osl = None, None, False, None
+        self.on = on if on is not None else (lambda _k: True)
+        self.have_aes = _HAVE
+        self.osl = osl
+        self.vig, self.bea, self.aut, self.gro = VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp()
+        self.aes = AESOp() if AESOp is not None else None
+        self.bif, self.pla, self.fsq = BifidOp(), PlayfairOp(), FourSquareOp()
+        self.col, self.adf, self.sub, self.xor = ColumnarOp(), ADFGVXOp(), SubstitutionOp(), XOROp()
+        self.scb = StraddlingCheckerboardOp()
+        self._digs = {}
+
+    def digests(self, key):
+        """Hash-türetilmiş anahtarlar (hex) — anahtar başına bir kez hesaplanır."""
+        d = self._digs.get(key)
+        if d is None:
+            kb = key.encode("utf-8", "replace")
+            d = self._digs[key] = {"md5": hashlib.md5(kb).hexdigest(),
+                                   "sha256": hashlib.sha256(kb).hexdigest()}
+        return d
+
+
+def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin=False):
+    """Bir metne bir anahtarla uygulanabilecek anahtarlı şifreler.
+
+    (ad, parametre metni, sonuç, kayıt) dörtlüleri; kayıt = (araç, parametreler, kesin mi, ek)
+    ya da None. ek: origin=True iken {"key_origin": kullanıcının anahtarı, "derive":
+    'raw'|'md5'|'sha256'|'sha256hex'} (adım kaydına bilgi alanı olarak girer), değilse None
+    (Tam Brute-Force: kayıt yalnız "op"/"values"). Anahtar parametre metninde TAM yazılır
+    (kısaltma yok).
+    families: None = Tam Brute-Force (aileler `ctx.on` ile: classical, straddling, xor, aes —
+    IV=ön16 dahil —, openssl); küme verilirse yalnız oradaki aileler: "classical" (tümü),
+    "classical_light" (Vigenère, Beaufort, Autokey, Playfair, Bifid, Gronsfeld), "straddling",
+    "xor", "aes" (IV=0), "aes_ivprefix" (CBC, IV = ilk blok; kaydı yok), "openssl".
+    forms: metnin bayt yorumları (_byte_forms). poll: uzun metinde şifreler ARASINDA
+    yoklanan durdurma işlevi; durdurma istenirse o ana kadarki sonuçlar döner.
+    """
+    if families is None:
+        on = ctx.on
+        cls_full = on("classical")
+        cls_light = cls_full
+        aes_iv = on("aes")
+    else:
+        def on(k):
+            return k in families
+        cls_full = "classical" in families
+        cls_light = cls_full or "classical_light" in families
+        aes_iv = "aes_ivprefix" in families
+    def tag(derive):
+        return {"key_origin": key, "derive": derive} if origin else None
+
+    raw = tag("raw")
+    out = []
+    ks = key
+    if cls_light and _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
+        for nm, op, kw, light in (
+            ("Vigenère", ctx.vig, {"direction": "Decode", "key": key}, True),
+            ("Beaufort", ctx.bea, {"direction": "Decode", "key": key}, True),
+            ("Autokey", ctx.aut, {"direction": "Decode", "key": key}, True),
+            ("Playfair", ctx.pla, {"direction": "Decode", "key": key, "filler": "X"}, True),
+            ("Sütun transpozisyonu", ctx.col, {"direction": "Decode", "key": key, "pad": ""}, False),
+            ("Four-square", ctx.fsq, {"direction": "Decode", "key1": key, "key2": key}, False),
+            ("ADFGVX", ctx.adf, {"direction": "Decode", "square": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "key": key}, False),
+            ("Bifid", ctx.bif, {"direction": "Decode", "key": key, "period": 0}, True),
+        ):
+            if not (cls_full or light):
+                continue
+            if poll is not None and poll():
+                return out
+            try:
+                out.append((nm, f"anahtar={ks}" if "key1" not in kw else f"anahtar×2={ks}",
+                            op.run(text, kw), (op, kw, True, raw)))
+            except Exception:
+                pass
+        if key.isdigit():
+            kw = {"direction": "Decode", "key": key}
+            try:
+                out.append(("Gronsfeld", f"anahtar={ks}", ctx.gro.run(text, kw), (ctx.gro, kw, True, raw)))
+            except Exception:
+                pass
+        if cls_full and len(set(only_alpha(key).upper())) == 26:
+            kw = {"direction": "Decode", "key": key}
+            try:
+                out.append(("Basit yerine koyma", f"anahtar={ks}", ctx.sub.run(text, kw), (ctx.sub, kw, True, raw)))
+            except Exception:
+                pass
+    # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
+    ndig = sum(c.isdigit() for c in text)
+    if on("straddling") and ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
+        for b1, b2 in ((2, 6), (0, 9), (3, 7)):
+            kw = {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2}
+            try:
+                r = ctx.scb.run(text, kw)
+                if r:
+                    out.append(("Straddling checkerboard", f"anahtar={ks}, boş={b1}{b2}", r,
+                                (ctx.scb, kw, True, raw)))
+            except Exception:
+                pass
+    if poll is not None and poll():
+        return out
+    # Hash-TÜRETİLMİŞ anahtarlar (XOR/AES/OpenSSL kullanır)
+    digs = ctx.digests(key)
+    xor = ctx.xor
+    if on("xor"):
+        xor_keys = ((ks, key, "UTF-8", "raw"),
+                    (f"md5({ks}) [hex]", digs["md5"], "Hex", "md5"),
+                    (f"sha256({ks}) [hex]", digs["sha256"], "Hex", "sha256"))
+        for klabel, kval, kfmt, dv in xor_keys:
+            kw = {"key": kval, "key_fmt": kfmt, "in_fmt": "UTF-8", "out_fmt": "UTF-8"}
+            try:
+                out.append(("XOR (anahtarlı)", f"anahtar={klabel}", xor.run(text, kw),
+                            (xor, kw, True, tag(dv))))
+            except Exception:
+                pass
+        # Girdinin BAYT yorumu (Hex/Base64): XOR şifreli veri ikilidir; kodlama çözücüsünün
+        # str'ye çevirdiği ara metin budanır ya da U+FFFD ile bozulur → doğrudan baytla dene.
+        for infmt, body in forms:
+            for klabel, kval, kfmt, dv in xor_keys:
+                if poll is not None and poll():
+                    return out
+                kw = {"key": kval, "key_fmt": kfmt, "in_fmt": infmt, "out_fmt": "UTF-8"}
+                try:
+                    # araç temizlenmiş gövdeyle çalıştı: aynı ayarlarla önceki metne uygulanınca
+                    # aynı sonucu verdiği ayrıca doğrulanır
+                    out.append(("XOR (anahtarlı)", f"anahtar={klabel}, {infmt} girdi",
+                                xor.run(body, kw), (xor, kw, False, tag(dv))))
+                except Exception:
+                    pass
+    aes = ctx.aes
+    if on("aes") and ctx.have_aes:
+        aes_keys = []
+        if len(key.encode("utf-8")) in (16, 24, 32):
+            aes_keys.append((f"{ks}", key, "UTF-8", "raw"))
+        aes_keys.append((f"md5({ks})", digs["md5"], "Hex", "md5"))        # 16 bayt → AES-128
+        aes_keys.append((f"sha256({ks})", digs["sha256"], "Hex", "sha256"))  # 32 bayt → AES-256 (parola=sha256hex)
+        # İç içe AES-256-CBC zarfları ve ECB; şifreli metin Base64/Hex; IV=0 ve IV=ilk blok
+        for klabel, kval, kfmt, dv in aes_keys:
+            for mode in ("ECB", "CBC"):
+                if poll is not None and poll():
+                    return out
+                for infmt in ("Base64", "Hex"):
+                    kw = {"direction": "Decrypt", "key": kval, "key_fmt": kfmt, "mode": mode,
+                          "iv": "0" * 32, "iv_fmt": "Hex", "padding": True,
+                          "in_fmt": infmt, "out_fmt": "UTF-8"}
+                    try:
+                        out.append(("AES", f"mod={mode}, anahtar={klabel}, {infmt}, IV=0",
+                                    aes.run(text, kw), (aes, kw, True, tag(dv))))
+                    except Exception:
+                        pass
+                # CBC'de IV = şifreli metnin ilk 16 baytı (yaygın zarf biçimi)
+                if mode == "CBC" and aes_iv:
+                    for infmt in ("Base64", "Hex"):
+                        try:
+                            rawb = _bytes_from(text, infmt)
+                            if len(rawb) > 16:      # tek araç adımıyla ifade edilemez: kayıt yok
+                                out.append(("AES", f"mod=CBC, anahtar={klabel}, {infmt}, IV=ön16",
+                                            _aes_cbc_iv_prefixed(kval, kfmt, rawb), None))
+                        except Exception:
+                            pass
+    # OpenSSL enc uyumlu AES-256-CBC (Salted__ + EVP_BytesToKey) —
+    # GSMG zarf kuralı: parola = sha256hex(cevap). Ayrıca ham parola=anahtar da denenir.
+    osl = ctx.osl
+    if on("openssl") and osl is not None:
+        for pw_label, pw, dv in ((f"sha256hex({ks})", digs["sha256"], "sha256hex"), (ks, key, "raw")):
+            for infmt in ("Base64", "Hex"):
+                if poll is not None and poll():
+                    return out
+                kw = {"direction": "Decrypt", "password": pw, "cipher": "aes-256-cbc",
+                      "md": "sha256", "in_fmt": infmt, "out_fmt": "UTF-8"}
+                try:
+                    out.append(("OpenSSL AES (enc -pass)", f"parola={pw_label}, {infmt}",
+                                osl.run(text, kw), (osl, kw, True, tag(dv))))
+                except Exception:
+                    pass
+    return out
+
+
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                   emit=None, should_stop=None, enabled=None, specs=None):
     """Gerçek genişlik-önce brute-force.
@@ -976,14 +1180,6 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     `specs` (None = STEP_SPECS): adımlara dördüncü öğe olarak araç kaydı eklenir (bkz. _make_step).
     """
     import time as _time
-    from .classical import (VigenereOp, BeaufortOp, AutokeyOp, GronsfeldOp, BifidOp,
-                             PlayfairOp, FourSquareOp, ColumnarOp, ADFGVXOp, SubstitutionOp)
-    from .bitwise import XOROp
-    try:
-        from .modern import AESOp, OpenSSLAESOp, _HAVE
-        osl = OpenSSLAESOp() if _HAVE else None
-    except Exception:
-        AESOp, OpenSSLAESOp, _HAVE, osl = None, None, False, None
 
     s = (s or "").strip()
     EN = enabled if isinstance(enabled, dict) else {}
@@ -997,13 +1193,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         if emit:
             emit(m)
 
-    from .classical import StraddlingCheckerboardOp
     from .transform import SpiralOp
-    vig, bea, aut, gro = VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp()
-    aes = AESOp() if AESOp is not None else None
-    bif, pla, fsq = BifidOp(), PlayfairOp(), FourSquareOp()
-    col, adf, sub, xor = ColumnarOp(), ADFGVXOp(), SubstitutionOp(), XOROp()
-    scb, spi = StraddlingCheckerboardOp(), SpiralOp()
+    ctx = _KeyedCtx(on)     # anahtarlı şifrelerin araç örnekleri + hash önbelleği (arama başına)
+    spi = SpiralOp()
     SPIRAL_SPINS = ("Saat yönü (⟳)", "Saat tersi (⟲)")
 
     t0 = _time.monotonic()
@@ -1066,142 +1258,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         brute_keyless += [(n, _caesar_dec if f is _dec_caesar else f)
                           for n, f in DECODERS if n in _SHIFTS]
     any_keyed = any(on(k) for k in ("classical", "straddling", "xor", "aes", "openssl"))
-    _digs = {}
-
-    def digests(key):
-        """Hash-türetilmiş anahtarlar (hex) — anahtar başına bir kez hesaplanır."""
-        d = _digs.get(key)
-        if d is None:
-            kb = key.encode("utf-8", "replace")
-            d = _digs[key] = {"md5": hashlib.md5(kb).hexdigest(),
-                              "sha256": hashlib.sha256(kb).hexdigest()}
-        return d
-
     def keyed_results(text, key, forms=(), poll=None):
-        """Bir metne bir anahtarla uygulanabilecek tüm anahtarlı şifreler.
-
-        (ad, parametre metni, sonuç, kayıt) dörtlüleri; kayıt = (araç, parametreler, kesin mi)
-        ya da None. Anahtar parametre metninde TAM yazılır (kısaltma yok).
-        forms: metnin bayt yorumları (_byte_forms). poll: uzun metinde şifreler ARASINDA
-        yoklanan durdurma işlevi; durdurma istenirse o ana kadarki sonuçlar döner.
-        """
-        out = []
-        ks = key
-        if on("classical") and _alpha_ok(text):  # harf şifreleri yalnız harf-metninde
-            for nm, op, kw in (
-                ("Vigenère", vig, {"direction": "Decode", "key": key}),
-                ("Beaufort", bea, {"direction": "Decode", "key": key}),
-                ("Autokey", aut, {"direction": "Decode", "key": key}),
-                ("Playfair", pla, {"direction": "Decode", "key": key, "filler": "X"}),
-                ("Sütun transpozisyonu", col, {"direction": "Decode", "key": key, "pad": ""}),
-                ("Four-square", fsq, {"direction": "Decode", "key1": key, "key2": key}),
-                ("ADFGVX", adf, {"direction": "Decode", "square": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "key": key}),
-                ("Bifid", bif, {"direction": "Decode", "key": key, "period": 0}),
-            ):
-                if poll is not None and poll():
-                    return out
-                try:
-                    out.append((nm, f"anahtar={ks}" if "key1" not in kw else f"anahtar×2={ks}",
-                                op.run(text, kw), (op, kw, True)))
-                except Exception:
-                    pass
-            if key.isdigit():
-                kw = {"direction": "Decode", "key": key}
-                try:
-                    out.append(("Gronsfeld", f"anahtar={ks}", gro.run(text, kw), (gro, kw, True)))
-                except Exception:
-                    pass
-            if len(set(only_alpha(key).upper())) == 26:
-                kw = {"direction": "Decode", "key": key}
-                try:
-                    out.append(("Basit yerine koyma", f"anahtar={ks}", sub.run(text, kw), (sub, kw, True)))
-                except Exception:
-                    pass
-        # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
-        ndig = sum(c.isdigit() for c in text)
-        if on("straddling") and ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
-            for b1, b2 in ((2, 6), (0, 9), (3, 7)):
-                kw = {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2}
-                try:
-                    r = scb.run(text, kw)
-                    if r:
-                        out.append(("Straddling checkerboard", f"anahtar={ks}, boş={b1}{b2}", r,
-                                    (scb, kw, True)))
-                except Exception:
-                    pass
-        if poll is not None and poll():
-            return out
-        # Hash-TÜRETİLMİŞ anahtarlar (XOR/AES/OpenSSL kullanır)
-        digs = digests(key)
-        if on("xor"):
-            xor_keys = ((ks, key, "UTF-8"),
-                        (f"md5({ks}) [hex]", digs["md5"], "Hex"),
-                        (f"sha256({ks}) [hex]", digs["sha256"], "Hex"))
-            for klabel, kval, kfmt in xor_keys:
-                kw = {"key": kval, "key_fmt": kfmt, "in_fmt": "UTF-8", "out_fmt": "UTF-8"}
-                try:
-                    out.append(("XOR (anahtarlı)", f"anahtar={klabel}", xor.run(text, kw), (xor, kw, True)))
-                except Exception:
-                    pass
-            # Girdinin BAYT yorumu (Hex/Base64): XOR şifreli veri ikilidir; kodlama çözücüsünün
-            # str'ye çevirdiği ara metin budanır ya da U+FFFD ile bozulur → doğrudan baytla dene.
-            for infmt, body in forms:
-                for klabel, kval, kfmt in xor_keys:
-                    if poll is not None and poll():
-                        return out
-                    kw = {"key": kval, "key_fmt": kfmt, "in_fmt": infmt, "out_fmt": "UTF-8"}
-                    try:
-                        # araç temizlenmiş gövdeyle çalıştı: aynı ayarlarla önceki metne uygulanınca
-                        # aynı sonucu verdiği ayrıca doğrulanır
-                        out.append(("XOR (anahtarlı)", f"anahtar={klabel}, {infmt} girdi",
-                                    xor.run(body, kw), (xor, kw, False)))
-                    except Exception:
-                        pass
-        if on("aes") and _HAVE:
-            aes_keys = []
-            if len(key.encode("utf-8")) in (16, 24, 32):
-                aes_keys.append((f"{ks}", key, "UTF-8"))
-            aes_keys.append((f"md5({ks})", digs["md5"], "Hex"))        # 16 bayt → AES-128
-            aes_keys.append((f"sha256({ks})", digs["sha256"], "Hex"))  # 32 bayt → AES-256 (parola=sha256hex)
-            # İç içe AES-256-CBC zarfları ve ECB; şifreli metin Base64/Hex; IV=0 ve IV=ilk blok
-            for klabel, kval, kfmt in aes_keys:
-                for mode in ("ECB", "CBC"):
-                    if poll is not None and poll():
-                        return out
-                    for infmt in ("Base64", "Hex"):
-                        kw = {"direction": "Decrypt", "key": kval, "key_fmt": kfmt, "mode": mode,
-                              "iv": "0" * 32, "iv_fmt": "Hex", "padding": True,
-                              "in_fmt": infmt, "out_fmt": "UTF-8"}
-                        try:
-                            out.append(("AES", f"mod={mode}, anahtar={klabel}, {infmt}, IV=0",
-                                        aes.run(text, kw), (aes, kw, True)))
-                        except Exception:
-                            pass
-                    # CBC'de IV = şifreli metnin ilk 16 baytı (yaygın zarf biçimi)
-                    if mode == "CBC":
-                        for infmt in ("Base64", "Hex"):
-                            try:
-                                raw = _bytes_from(text, infmt)
-                                if len(raw) > 16:      # tek araç adımıyla ifade edilemez: kayıt yok
-                                    out.append(("AES", f"mod=CBC, anahtar={klabel}, {infmt}, IV=ön16",
-                                                _aes_cbc_iv_prefixed(kval, kfmt, raw), None))
-                            except Exception:
-                                pass
-        # OpenSSL enc uyumlu AES-256-CBC (Salted__ + EVP_BytesToKey) —
-        # GSMG zarf kuralı: parola = sha256hex(cevap). Ayrıca ham parola=anahtar da denenir.
-        if on("openssl") and osl is not None:
-            for pw_label, pw in ((f"sha256hex({ks})", digs["sha256"]), (ks, key)):
-                for infmt in ("Base64", "Hex"):
-                    if poll is not None and poll():
-                        return out
-                    kw = {"direction": "Decrypt", "password": pw, "cipher": "aes-256-cbc",
-                          "md": "sha256", "in_fmt": infmt, "out_fmt": "UTF-8"}
-                    try:
-                        out.append(("OpenSSL AES (enc -pass)", f"parola={pw_label}, {infmt}",
-                                    osl.run(text, kw), (osl, kw, True)))
-                    except Exception:
-                        pass
-        return out
+        """Bir metne bir anahtarla uygulanabilecek tüm (seçili) anahtarlı şifreler
+        (bkz. _keyed_candidates; brute'ta aile seçimi GUI onay kutularından gelir)."""
+        return _keyed_candidates(text, key, ctx, None, forms, poll)
 
     best = {}
     other = {}      # İngilizce eşiğini geçemeyen ama OKUNUR çıktılar: metin -> (adımlar, skor)
