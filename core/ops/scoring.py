@@ -185,7 +185,11 @@ def tr_quad_score(text, K=6.0):
     lf = (L + sum(map(str.isspace, low))) / max(1, len(low))
     # harf dışı karakter cezası İngilizce puandakinden sert (lf²): URL/yol benzeri metinlerin
     # kaydırması Türkçe dörtlülere tesadüfen uyabiliyor
-    return max(0.0, min(1.0, x)) * lf * lf
+    v = max(0.0, min(1.0, x)) * lf * lf
+    body = text.strip()
+    if len(body) > 20 and not any(c.isspace() for c in body) and not body.isalnum():
+        v *= 0.85       # boşluksuz + noktalamalı (URL/yol benzeri) metin cümle değildir
+    return v
 
 
 def tr_score(text):

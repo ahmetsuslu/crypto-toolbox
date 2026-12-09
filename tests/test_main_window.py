@@ -1645,6 +1645,8 @@ class RichNodeSingleComputeTest(_Base):
             return orig[1](this, d, p)
         cls.run, cls.rich = run, rich
         self.addCleanup(lambda: (setattr(cls, "run", orig[0]), setattr(cls, "rich", orig[1])))
+        from gui import recipe_engine
+        recipe_engine.clear_magic_cache()      # sayım önbellekten etkilenmesin
         return calls
 
     def test_magic_node_run_computes_once(self):
@@ -1663,6 +1665,8 @@ class RichNodeSingleComputeTest(_Base):
             self.w.run_btn.click()
         finally:
             del self.w.output.set_magic
+        # v1.30 (B10): reçetedeki Otomatik analiz düğümü her zaman tek zengin hesapla (düğüm
+        # bütçeli, önbellekli) çalışır; düz metin run() hiç çağrılmaz
         self.assertEqual(calls, {"run": 0, "rich": 1})
         self.assertEqual(len(seen), 1)
         self.assertEqual(node["result"], node["op"]._format(seen[0]),
@@ -1686,8 +1690,10 @@ class RichNodeSingleComputeTest(_Base):
         self.select_node(second)
         calls = self._count(second["op"])
         self.w.run_btn.click()
-        self.assertEqual(calls, {"run": 1, "rich": 1})   # first → run, second → rich
+        # v1.30 (B10): iki düğüm de aynı girdi + değerle → bir hesap, ikincisi önbellekten
+        self.assertEqual(calls, {"run": 0, "rich": 1})
         self.assertIsNotNone(first["result"])
+        self.assertEqual(first["result"], second["result"])
 
     def test_other_recipe_runs_do_not_call_rich(self):
         self.w.input.setPlainText(self.B64)
@@ -1695,8 +1701,9 @@ class RichNodeSingleComputeTest(_Base):
         calls = self._count(node["op"])
         self.w.recipe_run.click()
         self.select_node(node)
-        self.assertEqual(calls["rich"], 0)
-        self.assertGreaterEqual(calls["run"], 1)
+        # v1.30 (B10): reçete yeniden çalıştırmaları aynı girdide önbellekten döner
+        self.assertEqual(calls["run"], 0)
+        self.assertLessEqual(calls["rich"], 1)
         self.assertIn("GİRDİ PROFİLİ", self.w.output.toPlainText())
 
     def test_failing_rich_marks_node_as_error(self):

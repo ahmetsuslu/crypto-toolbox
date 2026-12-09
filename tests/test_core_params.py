@@ -32,13 +32,15 @@ def _params(op):
 class ParamFieldsTest(unittest.TestCase):
     def test_new_fields_are_last_and_optional(self):
         names = [f.name for f in dataclasses.fields(Param)]
-        self.assertEqual(names[-2:], ["role", "active_if"])
+        # v1.30: "advanced" (katlanmış Gelişmiş bölümü) en sona eklendi
+        self.assertEqual(names[-3:], ["role", "active_if", "advanced"])
         # mevcut konumsal çağrılar aynı alanlara düşer
         prm = Param("k", "Etiket", "choice", "a", ["a", "b"], "yardım", 0, 9, "örnek")
         self.assertEqual((prm.ptype, prm.default, prm.choices, prm.help, prm.minimum,
                           prm.maximum, prm.placeholder), ("choice", "a", ["a", "b"], "yardım", 0, 9, "örnek"))
         self.assertEqual(prm.role, "")
         self.assertIsNone(prm.active_if)
+        self.assertFalse(prm.advanced)
 
 
 class IsActiveTest(unittest.TestCase):

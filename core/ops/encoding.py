@@ -429,6 +429,102 @@ class QuotedPrintableOp(Operation):
         return _dst(quopri.decodestring(data.encode("utf-8")), p)
 
 
+class DecompressOp(Operation):
+    name = "Sıkıştırma aç"
+    category = "Kodlama"
+    description = ("gzip / zlib / bz2 / ham deflate ile sıkıştırılmış baytları açar. Girdi çoğu "
+                   "zaman Base64 ya da Hex metindir (sıkıştırılmış veri ikilidir); 'Otomatik' "
+                   "dört biçimi sırayla dener.")
+    MODES = ["Otomatik", "gzip", "zlib", "bz2", "deflate (ham)"]
+
+    def params(self):
+        return [Param("in_fmt", "Giriş formatı", "choice", default="Base64", choices=BYTE_INPUT_FORMATS,
+                      help="Sıkıştırılmış baytların metin gösterimi (çoğunlukla Base64 ya da Hex)."),
+                Param("mode", "Biçim", "choice", default="Otomatik", choices=self.MODES),
+                OUT]
+
+    @staticmethod
+    def _open(raw, mode):
+        import bz2
+        import gzip
+        import zlib
+        funcs = {"gzip": gzip.decompress, "zlib": zlib.decompress, "bz2": bz2.decompress,
+                 "deflate (ham)": lambda b: zlib.decompress(b, -15)}
+        if mode != "Otomatik":
+            return funcs[mode](raw)
+        last = None
+        for name in ("gzip", "zlib", "bz2", "deflate (ham)"):
+            try:
+                return funcs[name](raw)
+            except Exception as ex:      # sıradaki biçim denenir
+                last = ex
+        raise ValueError(f"Sıkıştırılmış veri tanınmadı (gzip/zlib/bz2/deflate): {last}")
+
+    def run(self, data, p):
+        raw = to_bytes(data, p.get("in_fmt", "Base64"))
+        return _dst(self._open(raw, p.get("mode", "Otomatik")), p)
+
+
+_B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+_B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def _int_encode(b: bytes, alphabet: str) -> str:
+    """Baytları büyük-sonlu tamsayı olarak alfabeye yazar; baştaki sıfır baytlar baştaki
+    sıfır simgeleri olarak korunur (Base58 ile aynı kural)."""
+    base = len(alphabet)
+    n = int.from_bytes(b, "big")
+    out = []
+    while n:
+        n, r = divmod(n, base)
+        out.append(alphabet[r])
+    pad = len(b) - len(b.lstrip(b"\x00"))
+    return alphabet[0] * pad + "".join(reversed(out))
+
+
+def _int_decode(s: str, alphabet: str, what: str) -> bytes:
+    index = {c: i for i, c in enumerate(alphabet)}
+    base = len(alphabet)
+    s = "".join(s.split())
+    n = 0
+    for i, ch in enumerate(s):
+        d = index.get(ch)
+        if d is None:
+            raise ValueError(f"Geçersiz {what} karakteri {ch!r} (konum {i})")
+        n = n * base + d
+    body = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    pad = len(s) - len(s.lstrip(alphabet[0]))
+    return b"\x00" * pad + body
+
+
+class Base36Op(Operation):
+    name = "Base36"
+    category = "Kodlama"
+    description = "0–9 ve a–z (36 simge) ile tamsayı tabanlı kodlama. Çözmede büyük/küçük harf fark etmez."
+
+    def params(self):
+        return [DIR, IN, OUT]
+
+    def run(self, data, p):
+        if p["direction"] == "Encode":
+            return _int_encode(_src(data, p), _B36)
+        return _dst(_int_decode(data.lower(), _B36, "Base36"), p)
+
+
+class Base62Op(Operation):
+    name = "Base62"
+    category = "Kodlama"
+    description = "0–9, A–Z, a–z (62 simge) ile tamsayı tabanlı kodlama (büyük/küçük harf ayrı)."
+
+    def params(self):
+        return [DIR, IN, OUT]
+
+    def run(self, data, p):
+        if p["direction"] == "Encode":
+            return _int_encode(_src(data, p), _B62)
+        return _dst(_int_decode(data, _B62, "Base62"), p)
+
+
 # --------------------------------------------------------------------------- #
 # Klasik kodlama şemaları
 # --------------------------------------------------------------------------- #
@@ -548,6 +644,6 @@ class A1Z26Op(Operation):
 OPERATIONS = [
     Base64Op(), Base32Op(), Base16Op(), Ascii85Op(), Base58Op(), Base45Op(),
     BinaryOp(), OctalOp(), DecimalOp(),
-    URLOp(), HTMLEntityOp(), QuotedPrintableOp(),
+    URLOp(), HTMLEntityOp(), QuotedPrintableOp(), DecompressOp(), Base36Op(), Base62Op(),
     ROT13Op(), ROT47Op(), MorseOp(), BaconOp(), A1Z26Op(),
 ]

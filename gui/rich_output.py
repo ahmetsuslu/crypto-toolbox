@@ -72,6 +72,14 @@ class RichOutput(QTextEdit):
     pin_requested = Signal(str, str)
     #: "Reçete olarak aç": (adımlar olduğu gibi, girdi metni)
     open_as_recipe = Signal(list, str)
+    #: Otomatik analiz adayından devam: (adımlar, girdi) — sonuç yeni girdi olur, adımlar önek
+    continue_magic = Signal(list, str)
+    #: Adayın sonucunu genel anahtar yap
+    make_global_key = Signal(str)
+    #: Pano'ya anahtar adayı olarak ekle: (metin, not)
+    pin_as_key = Signal(str, str)
+    #: Adayı araca gönder: (adımlar, girdi, araç adı)
+    send_to_tool = Signal(list, str, str)
     #: Uygulanabilir adayın "[Uygula]" belirteci / "Bu ayarı uygula": adayın ayar sözlüğü
     apply_requested = Signal(dict)
 
@@ -306,6 +314,15 @@ class RichOutput(QTextEdit):
         return (a.get(obj) is b.get(obj) and a.get("score") == b.get("score")
                 and a.get("input") == b.get("input") and a.keys() == b.keys())
 
+    @staticmethod
+    def _ident(d):
+        """Puandan bağımsız aday kimliği: (girdi, [(algoritma, parametre)…], nihai sonuç).
+        Canlı yeniden çalışmada puan değişse de aynı zincir seçili kalır."""
+        steps = d.get("steps") if isinstance(d, dict) else None
+        if not steps:
+            return None
+        return (d.get("input"), tuple((str(s[0]), str(s[1])) for s in steps), str(steps[-1][2]))
+
     def _reselect(self):
         """Yeniden çizimden sonra: önceki seçili aday hâlâ görünüyorsa yeni satırında seçili
         kalır (sinyal yok); görünmüyorsa seçim kalkar (candidate_selected yayılır)."""
@@ -314,7 +331,9 @@ class RichOutput(QTextEdit):
             self._paint_selection()
             return
         row = (next((r for r in self._rows if self._same(r[2], prev)), None)
-               or next((r for r in self._rows if r[2] == prev), None))
+               or next((r for r in self._rows if r[2] == prev), None)
+               or next((r for r in self._rows if self._ident(r[2]) == self._ident(prev)
+                        and self._ident(prev) is not None), None))
         if row is None:
             self._select(None)
         else:
@@ -363,6 +382,18 @@ class RichOutput(QTextEdit):
             menu.addAction("Pano'ya ekle", lambda: self.pin_requested.emit(result, note))
             menu.addAction("Reçete olarak aç", lambda: self.open_as_recipe.emit(steps, inp))
             menu.addAction("Akışı göster", lambda: self.flow_requested.emit(steps, inp))
+            if self._magic is not None and self._brute is None:
+                menu.addSeparator()
+                menu.addAction("Bu adaydan Magic'e devam et",
+                               lambda: self.continue_magic.emit(steps, inp))
+                menu.addAction("Genel anahtar yap", lambda: self.make_global_key.emit(result))
+                menu.addAction("Pano'ya anahtar adayı olarak ekle",
+                               lambda: self.pin_as_key.emit(result, note))
+                tools = self.tool_provider() if callable(self.tool_provider) else []
+                if tools:
+                    sub = menu.addMenu("Bu adayı araca gönder")
+                    for name in tools:
+                        sub.addAction(name, lambda n=name: self.send_to_tool.emit(steps, inp, n))
         menu.addSeparator()
         self._add_standard(menu)
         return menu
@@ -459,7 +490,10 @@ class RichOutput(QTextEdit):
         if apply is not None:
             self._applies.append((start, end, apply))
 
-    def _render_candidate(self, score, steps, key=None):
+    #: "Bu adayı araca gönder" alt menüsünün araç listesini veren işlev (ana pencere kurar)
+    tool_provider = None
+
+    def _render_candidate(self, score, steps, key=None, parts=None):
         """Aday satırı: ``  [ 85.0%] [anahtar: K] A → B:  sonuç1  →  nihai   akış ›``.
 
         Ara ve nihai sonuçlar TAM yazılır (satır sonu → ⏎). Tıklanabilir olan yalnız puan ve
@@ -468,8 +502,15 @@ class RichOutput(QTextEdit):
         """
         line = self._cur.position() if self._plain is None else None
         self._w("  ")
+        tip = _FLOW_TIP
+        if parts:
+            # Puan dökümü (Otomatik analiz): dil ve biçim bileşenleri
+            fl = parts.get("format_label")
+            tip = (f"İngilizce {parts.get('en', 0):.2f} · Türkçe {parts.get('tr', 0):.2f}"
+                   + (f" · Biçim: {fl}" if fl else "")
+                   + f" · okunurluk {parts.get('rd', 0):.2f}" + chr(10) + _FLOW_TIP)
         self._w(f"[{score*100:5.1f}%]", _fmt("ok" if score >= 0.7 else "muted", bold=True),
-                tip=_FLOW_TIP, steps=steps)
+                tip=tip, steps=steps)
         self._w(" ")
         if key:
             self._w(f"[anahtar: {key}] ", _fmt("key"))
@@ -553,10 +594,13 @@ class RichOutput(QTextEdit):
         if not st["ranked"]:
             self._w("  (anlamlı bir kod çözme bulunamadı)\n")
         else:
+            from core.ops.analysis import magic_key_label
             top = st.get("top")
             items = st["ranked"] if top is None else st["ranked"][:top]
+            parts = st.get("score_parts") or {}
             for score, steps in items:
-                self._render_candidate(score, steps)
+                self._render_candidate(score, steps, magic_key_label(steps) or None,
+                                       parts.get(steps[-1][2]) if steps else None)
 
         other = st.get("other") or []
         if other:

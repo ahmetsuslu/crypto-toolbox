@@ -212,6 +212,65 @@ def clear_node(node):
         clear_node(ch)
 
 
+# ------------------------------------------------------------------ reçetede Otomatik analiz
+#: Reçete yolunda arka plan araçlarının (Otomatik analiz) sonuç önbelleği: aynı girdi + aynı
+#: etkin değerler (Pano anahtarları dahil) ikinci kez hesaplanmaz. İş parçacığı güvenli.
+MAGIC_RECIPE_CACHE = True
+_CACHE_MAX = 16
+_cache = {}             # anahtar → zengin sonuç (ekleme sırası = LRU sırası)
+_cache_lock = __import__("threading").Lock()
+#: Reçetede süre yalnız güvenlik ağıdır (en çok bu kadar); bağlayıcı sınır düğüm bütçesidir
+RECIPE_TIME_CAP = 3.0
+
+
+def recipe_node_budget(text):
+    """Reçete yolundaki Otomatik analizin düğüm üst sınırı (girdi boyuna göre): sonuç makine
+    yükünden bağımsız olsun diye 3 sn'lik süre sınırına takılmadan bitecek kadar küçük."""
+    return max(20, 2_000_000 // max(1, len(text or "")))
+
+
+def _cache_key(op, text, values):
+    import hashlib
+    try:
+        vals = json.dumps(values, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:
+        return None
+    h = hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return (op.name, h, len(text), vals)
+
+
+def cached_rich(op, text, values):
+    """Reçete yolunda arka plan aracının zengin sonucu: düğüm bütçeli (tekrarlanabilir) ve
+    önbellekli. Süre sınırına takılırsa profil bunu söyler (sonuç makineye bağlı olabilir)."""
+    vals = dict(values)
+    cap = recipe_node_budget(text)
+    vals["max_nodes"] = min(int(vals.get("max_nodes", cap) or cap), cap)
+    tb = vals.get("time_budget", RECIPE_TIME_CAP)
+    vals["time_budget"] = min(float(tb if tb is not None else RECIPE_TIME_CAP), RECIPE_TIME_CAP)
+    key = _cache_key(op, text, vals) if MAGIC_RECIPE_CACHE else None
+    if key is not None:
+        with _cache_lock:
+            hit = _cache.pop(key, None)
+            if hit is not None:
+                _cache[key] = hit           # en yeni
+                return hit
+    st = op.rich(text, vals)
+    stats = st.get("stats") or {}
+    if stats.get("stop_reason") == "time" and isinstance(st.get("profile"), list):
+        st["profile"].append("Reçetede süre sınırına takıldı (sonuç makineye bağlı olabilir)")
+    if key is not None:
+        with _cache_lock:
+            _cache[key] = st
+            while len(_cache) > _CACHE_MAX:
+                _cache.pop(next(iter(_cache)))
+    return st
+
+
+def clear_magic_cache():
+    with _cache_lock:
+        _cache.clear()
+
+
 def run_tree(roots, src, *, resolve=None, rich_node=None, error_as_result=True):
     """Tüm ağacı `src` ile baştan çalıştırır; düğüm alanlarını yerinde doldurur.
 
@@ -233,8 +292,14 @@ def run_tree(roots, src, *, resolve=None, rich_node=None, error_as_result=True):
             try:
                 op = node["op"]
                 values = resolve(node) if resolve is not None else node["values"]
-                fmt = getattr(op, "_format", None) if node is rich_node else None
-                if callable(fmt) and callable(getattr(op, "rich", None)):
+                fmt = getattr(op, "_format", None)
+                if getattr(op, "background", False) and callable(fmt):
+                    # Otomatik analiz: düğüm bütçeli + önbellekli; düz metin zengin sonuçtan
+                    st = cached_rich(op, text, values)
+                    node["result"] = fmt(st)
+                    if node is rich_node:
+                        rich_state[0] = st
+                elif node is rich_node and callable(fmt) and callable(getattr(op, "rich", None)):
                     # Ağır analiz bir kez yapılır: düz metin, zengin sonuçtan biçimlenir
                     # (bu araçlarda run() = _format(rich()) — ör. Otomatik analiz)
                     st = op.rich(text, values)

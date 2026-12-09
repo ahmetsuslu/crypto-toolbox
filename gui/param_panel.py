@@ -17,6 +17,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import (
     QWidget, QFormLayout, QLineEdit, QSpinBox, QDoubleSpinBox,
     QCheckBox, QComboBox, QPlainTextEdit, QLabel, QMenu, QScrollArea, QStyle, QStyleOptionButton,
+    QToolButton,
 )
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap
@@ -168,6 +169,10 @@ class ParamPanel(QWidget):
         self._invalid: list[str] = []
         self._marks: dict[str, _InvalidFrame] = {}
         self._hidden: list[str] = []
+        #: "Gelişmiş" bölümünün aç/kapa düğmesi (aracın gelişmiş alanı varsa); açıklık oturum
+        #: boyunca araç değişse de korunur
+        self._adv_btn = None
+        self._adv_open = False
         #: Panelin kendi biçem verdiği alanlar → o alanın panel dokunmadan önceki stil sayfası
         #: (panel yalnız bunlara dokunur; dışarıdan verilen biçem tema değişiminde silinmez)
         self._styled: dict[str, str] = {}
@@ -202,6 +207,7 @@ class ParamPanel(QWidget):
                     w.hide()                    # kalıcı not: silinmez, sonraki build yeniden ekler
                 elif w is not None:
                     w.deleteLater()
+        self._adv_btn = None
         self._widgets.clear()
         self._marks.clear()                     # çerçeveler alanlarıyla birlikte silinir
         self._key_name = None
@@ -240,7 +246,22 @@ class ParamPanel(QWidget):
             self._form.addRow(QLabel("Bu araç için parametre yok."))
             self.height_changed.emit()
             return
-        for prm in params:
+        basic = [prm for prm in params if not getattr(prm, "advanced", False)]
+        adv = [prm for prm in params if getattr(prm, "advanced", False)]
+        for i, prm in enumerate(basic + adv):
+            if adv and i == len(basic):
+                btn = QToolButton()
+                btn.setObjectName("advancedToggle")
+                btn.setCheckable(True)
+                btn.setChecked(self._adv_open)
+                btn.setAutoRaise(True)
+                btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+                btn.setArrowType(Qt.DownArrow if self._adv_open else Qt.RightArrow)
+                btn.setText(f"Gelişmiş ({len(adv)} ayar)")
+                btn.setToolTip("Arama bütçesi ve sınırları: açınca görünür, kapalıyken de geçerlidir")
+                btn.toggled.connect(self._on_advanced)
+                self._adv_btn = btn
+                self._form.addRow(btn)
             w = self._make_widget(prm)
             self._widgets[prm.name] = (prm, w)
             label = prm.label + ("  ⓘ" if prm.help else "")
@@ -263,9 +284,13 @@ class ParamPanel(QWidget):
         if not self._widgets:
             return
         vals = self.values()
-        shown = {name: _is_active(prm, vals) or name in self._invalid
-                 for name, (prm, _w) in self._widgets.items()}
-        hidden = [name for name, vis in shown.items() if not vis]
+        active = {name: _is_active(prm, vals) or name in self._invalid
+                  for name, (prm, _w) in self._widgets.items()}
+        # "Gizli" notu yalnız etkisiz alanları sayar; katlanmış Gelişmiş bölümü ayrıca gösterilir
+        hidden = [name for name, vis in active.items() if not vis]
+        shown = {name: vis and (self._adv_open or not getattr(prm, "advanced", False)
+                                or name in self._invalid)
+                 for (name, vis), (prm, _w) in zip(active.items(), self._widgets.values())}
         self._keep_focus(shown)
         for name, (_prm, w) in self._widgets.items():
             # Kurulumda (force) her satıra açıkça uygulanır: görünür panele yeni eklenen satır
@@ -280,6 +305,12 @@ class ParamPanel(QWidget):
             self.hidden_note.setText(note + (f" — {opener} ile açılır" if opener else ""))
             self._form.setRowVisible(self.hidden_note, n > 0)
             self.height_changed.emit()
+
+    def _on_advanced(self, on):
+        self._adv_open = bool(on)
+        if self._adv_btn is not None:
+            self._adv_btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self._apply_active(force=True)
 
     def _opener(self, vals: dict, hidden: list) -> str:
         """Gizli alanların en çoğunu açan tek seçim ("Mod: Manuel"); yoksa "". Görünür açılır

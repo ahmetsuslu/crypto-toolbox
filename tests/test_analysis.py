@@ -1105,7 +1105,11 @@ class MagicDeadCodeTest(unittest.TestCase):
     def test_params_and_description_match_the_behaviour(self):
         op = AutoAnalyzeOp()
         # v1.30: anahtar alanı (genel anahtarla bağlı) ve anahtarlı katmanın kaynağı
-        self.assertEqual([p.name for p in op.params()], ["depth", "key", "key_sources"])
+        self.assertEqual([p.name for p in op.params()],
+                         ["depth", "key", "key_sources", "time_budget", "max_nodes", "leaf_nodes",
+                          "leaf_k", "top_n", "deep_steps"])
+        # bütçe ve sınırlar katlanmış "Gelişmiş" bölümünde; derinlik ve anahtar her zaman görünür
+        self.assertEqual([p.name for p in op.params() if not p.advanced], ["depth", "key", "key_sources"])
         self.assertIn("Tam Brute-Force", op.description)
         self.assertIn("Anahtarlı", op.description)
         self.assertNotIn("denenmez", op.description)

@@ -365,8 +365,12 @@ class CandidateMenuTest(_Base):
         menu = self.ro._candidate_menu(cand)
         self.addCleanup(menu.deleteLater)
         self.assertIsInstance(menu, QMenu)
+        # v1.30: Otomatik analiz adayında ileri taşıma eylemleri (araç listesi verilmemişse
+        # "araca gönder" alt menüsü yok)
         self.assertEqual(self._texts(menu), ["Sonucu girdiye gönder", "Pano'ya ekle", "Reçete olarak aç",
-                                             "Akışı göster", "—", "Kopyala", "Tümünü seç", "—",
+                                             "Akışı göster", "—", "Bu adaydan Magic'e devam et",
+                                             "Genel anahtar yap", "Pano'ya anahtar adayı olarak ekle",
+                                             "—", "Kopyala", "Tümünü seç", "—",
                                              "Tüm raporu kopyala"])
         self._trigger(menu, "Sonucu girdiye gönder")
         self.assertEqual(self.inputs, ["hello world final"])

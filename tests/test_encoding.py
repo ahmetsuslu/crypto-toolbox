@@ -1045,5 +1045,47 @@ class HashingTest(unittest.TestCase):
                          hmac.new(b"secret", b"abc", "md5").hexdigest())
 
 
+class DecompressBase36Base62Test(unittest.TestCase):
+    """v1.30: Sıkıştırma aç, Base36, Base62 (Otomatik analizin ek adımları da bunları kullanır)."""
+
+    TEXT = "Gizli not: kapı şifresi mutfakta — 2026"
+
+    def test_decompress_every_format_and_auto(self):
+        import bz2, gzip, zlib
+        op = enc.DecompressOp()
+        raw = self.TEXT.encode()
+        comp = {"gzip": gzip.compress(raw, mtime=0), "zlib": zlib.compress(raw), "bz2": bz2.compress(raw)}
+        co = zlib.compressobj(9, zlib.DEFLATED, -15)
+        comp["deflate (ham)"] = co.compress(raw) + co.flush()
+        for mode, data in comp.items():
+            for fmt, text in (("Base64", base64.b64encode(data).decode()), ("Hex", data.hex())):
+                with self.subTest(mode=mode, fmt=fmt):
+                    self.assertEqual(op.run(text, {"in_fmt": fmt, "mode": mode, "out_fmt": "UTF-8"}), self.TEXT)
+                    self.assertEqual(op.run(text, {"in_fmt": fmt, "mode": "Otomatik", "out_fmt": "UTF-8"}), self.TEXT)
+
+    def test_decompress_rejects_plain_data(self):
+        with self.assertRaises(Exception):
+            enc.DecompressOp().run(base64.b64encode(b"not compressed at all").decode(),
+                                   {"in_fmt": "Base64", "mode": "gzip", "out_fmt": "UTF-8"})
+
+    def test_base36_and_base62_round_trip_with_leading_zero_bytes(self):
+        for op in (enc.Base36Op(), enc.Base62Op()):
+            for raw in (b"", b"\x00", b"\x00\x00hi", self.TEXT.encode(), bytes(range(256))):
+                e = op.run(raw.hex(), {"direction": "Encode", "in_fmt": "Hex", "out_fmt": "Hex"})
+                with self.subTest(op=op.name, raw=raw[:8]):
+                    self.assertEqual(op.run(e, {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "Hex"}),
+                                     raw.hex())
+
+    def test_known_vectors(self):
+        b36 = enc.Base36Op()
+        # "hi" = 0x6869 = 26729 = 20·36² + 22·36 + 17 → "kmh"
+        self.assertEqual(b36.run("hi", {"direction": "Encode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}), "kmh")
+        self.assertEqual(b36.run("KMH", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}), "hi")
+        b62 = enc.Base62Op()
+        self.assertEqual(b62.run("hi", {"direction": "Encode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}), "6x7")   # 26729 = 6·62² + 59·62 + 7
+        with self.assertRaises(ValueError):
+            b62.run("ab-c", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+
+
 if __name__ == "__main__":
     unittest.main()

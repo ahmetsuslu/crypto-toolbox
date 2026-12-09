@@ -39,6 +39,8 @@ class Param:
     #: Alan ne zaman ETKİN? Değer sözlüğünü alan yüklem; None = her zaman. Yalnız arayüz
     #: ipucudur: run() gizlenen alanın değerini yine alır (bkz. is_active).
     active_if: Optional[Callable[[dict], bool]] = None
+    #: Gelişmiş ayar: arayüzde katlanmış "Gelişmiş" bölümünde durur (değeri yine geçerlidir).
+    advanced: bool = False
 
 
 #: Genel anahtarın yazılabileceği tek satırlık alan türleri dışındakiler

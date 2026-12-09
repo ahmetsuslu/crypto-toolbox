@@ -566,6 +566,359 @@ MAGIC_SCORING_V2 = True
 #: False → `key` alanı görünür kalır ama katman çalışmaz.
 MAGIC_KEYED = True
 
+#: Otomatik analizin her katmanda denediği ek ucuz adımlar (URL, HTML, Quoted-Printable,
+#: sıkıştırma açma, Base36, Base62). False → araçlar kayıtta kalır, Magic kullanmaz.
+MAGIC_CHEAP_STEPS = True
+
+_URL_ESC_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+_HTML_ENT_RE = re.compile(r"&(?:#\d+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);")
+_QP_RE = re.compile(r"=[0-9A-Fa-f]{2}")
+_QP_SOFT_RE = re.compile(r"=\r?\n")
+_B36_SET = frozenset("0123456789abcdefghijklmnopqrstuvwxyz")
+_B62_SET = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+_CHEAP_OPS = None
+
+
+def _cheap_ops():
+    """Ek ucuz adımların araç örnekleri (salt okunur; ilk kullanımdan önce ana iş parçacığında
+    ısıtılır — bkz. gui/magic_worker._warm_up)."""
+    global _CHEAP_OPS
+    if _CHEAP_OPS is None:
+        from .encoding import (URLOp, HTMLEntityOp, QuotedPrintableOp, DecompressOp, Base36Op,
+                               Base62Op)
+        from .bitwise import ReverseOp
+        _CHEAP_OPS = {"url": URLOp(), "html": HTMLEntityOp(), "qp": QuotedPrintableOp(),
+                      "zip": DecompressOp(), "b36": Base36Op(), "b62": Base62Op(),
+                      "rev": ReverseOp()}
+    return _CHEAP_OPS
+
+
+def _zip_mode(raw):
+    """Sıkıştırılmış baytın biçimi (başlığından), tanınmazsa ham deflate."""
+    if raw[:2] == b"\x1f\x8b":
+        return "gzip"
+    if raw[:3] == b"BZh":
+        return "bz2"
+    if len(raw) >= 2 and raw[0] & 0x0F == 8 and (raw[0] * 256 + raw[1]) % 31 == 0:
+        return "zlib"
+    return "deflate (ham)"
+
+
+def _magic_cheap(text):
+    """Bir metne uygulanabilen ek ucuz adımlar: [(araç adı, parametre metni, çıktı, kayıt)].
+
+    Kayıt = (araç, parametreler, True): araç bu parametrelerle metnin KENDİSİNE uygulandı, yani
+    "Reçete olarak aç" aynı sonucu verir. Uygulanamayan / boş / girdiyle aynı çıktı listelenmez."""
+    ops = _cheap_ops()
+    out = []
+
+    def add(key, label, kw):
+        op = ops[key]
+        try:
+            r = op.run(text, kw)
+        except Exception:
+            return
+        if r and r != text:
+            out.append((op.name, label, r, (op, kw, True)))
+
+    if _URL_ESC_RE.search(text):
+        add("url", "—", {"direction": "Decode", "plus": False})
+    if _HTML_ENT_RE.search(text):
+        add("html", "—", {"direction": "Decode"})
+    core = text.rstrip().rstrip("=")        # sondaki Base64 dolgusu QP sayılmaz
+    if len(_QP_RE.findall(core)) >= 2 or _QP_SOFT_RE.search(text):
+        add("qp", "—", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+    for fmt, body in _byte_forms(text):
+        try:
+            raw = _bytes_from(body, fmt)
+        except Exception:
+            continue
+        if len(raw) < 8:
+            continue
+        mode = _zip_mode(raw)
+        add("zip", f"giriş={fmt}, biçim={mode}", {"in_fmt": fmt, "mode": mode, "out_fmt": "UTF-8"})
+    # Ters çevrilmiş Base64: dolgu ('=') başta, tersi geçerli Base64 → ters çevirme genişleyen
+    # adımdır (sonucu bir sonraki katmanda çözülür)
+    st = text.strip()
+    if st[:1] == "=" and st[-1:] != "=" and any(f == "Base64" for f, _b in _byte_forms(st[::-1])):
+        add("rev", "birim=Karakter", {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+    t = text.strip()
+    if len(t) >= 4 and t == text:
+        chars = set(t)
+        if (t == t.lower() or t == t.upper()) and set(t.lower()) <= _B36_SET:
+            add("b36", "—", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+        if chars <= _B62_SET and not t.isdigit():
+            add("b62", "—", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+    return out
+
+
+#: Otomatik analizin seçici parametrik UÇ adımları (Ters çevir, Affine, tek bayt XOR, Rail
+#: Fence, Scytale, Spiral, İkili dizi). Her aile en iyi k varyantla sınırlı; çıktılar kaydedilir,
+#: genişletilmez. False → uç adım yok.
+MAGIC_LEAF_STEPS = True
+#: Rail Fence'te denenen en büyük ray sayısı (n/2 ile de sınırlı) ve tam taramanın uzunluk eşiği
+_LEAF_MAX_RAILS = 20
+_LEAF_FULL_LEN = 4096
+_LEAF_MAX_COLS = 40
+
+_LEAF_OPS = None
+
+
+def _leaf_ops():
+    global _LEAF_OPS
+    if _LEAF_OPS is None:
+        from .classical import AffineOp, RailFenceOp, ScytaleOp
+        from .transform import SpiralOp, BinaryToTextOp
+        from .bitwise import XOROp, ReverseOp
+        _LEAF_OPS = {"rev": ReverseOp(), "aff": AffineOp(), "xor": XOROp(), "rail": RailFenceOp(),
+                     "scy": ScytaleOp(), "spi": SpiralOp(), "bin": BinaryToTextOp()}
+    return _LEAF_OPS
+
+
+def _chi_norm(text, freq):
+    """Harf başına ki-kare (frekans tablosuna göre); harf < 20 ise None."""
+    cnt = Counter(c for c in text.lower() if c in freq)
+    n = sum(cnt.values())
+    if n < 20:
+        return None
+    return sum((cnt.get(c, 0) - n * f) ** 2 / (n * f) for c, f in freq.items() if f > 0) / n
+
+
+_EN_FREQ = {c: v / 100 for c, v in _ENG.items()}
+
+
+def _permutation_like(text):
+    """Metnin harf sıklığı İngilizce ya da Türkçe düz metninkine yakın mı (permütasyon şifresi
+    harf sıklığını değiştirmez: Rail/Scytale/Spiral/Ters çevir yalnız böyle metinde denenir).
+    Ayrıca metin çoğunlukla harf olmalı (hex/Base64 gibi ara çıktılar elenir)."""
+    from .scoring import TR_FREQ
+    body = [c for c in text if not c.isspace()]
+    letters = [c for c in body if c.isalpha()]
+    if not body or len(letters) < 0.6 * len(body) or len(set(c.lower() for c in letters)) < 8:
+        return False
+    for freq in (_EN_FREQ, TR_FREQ):
+        x = _chi_norm(text, freq)
+        if x is not None and x <= 2.0:
+            return True
+    return False
+
+
+# Tek bayt XOR'da anahtar seçimi: çıktı baytının "İngilizce metin" ağırlığı
+_XOR_W = [0.0] * 256
+for _c, _v in _ENG.items():
+    _XOR_W[ord(_c)] = _v
+    _XOR_W[ord(_c.upper())] = _v * 0.6
+_XOR_W[32] = 15.0
+for _c in ".,;:'\"!?-\n0123456789":
+    _XOR_W[ord(_c)] = 1.0
+for _b in list(range(0, 9)) + list(range(14, 32)) + [127]:
+    _XOR_W[_b] = -10.0
+for _b in range(128, 256):
+    _XOR_W[_b] = -3.0
+
+
+_XOR_TABLES = [bytes(c ^ key for c in range(256)) for key in range(256)]
+
+
+def _best_xor1(raw, k):
+    """Bayt histogramıyla tek bayt XOR anahtarlarının en iyi k'sı (anahtar 1..255). Yalnız en
+    sık 32 bayt değeri sayılır (ön eleme; son seçim anlam puanıyla yapılır)."""
+    top = Counter(raw).most_common(32)
+    scored = []
+    for key in range(1, 256):
+        sc = 0.0
+        for b, n in top:
+            sc += n * _XOR_W[b ^ key]
+        scored.append((sc, key))
+    scored.sort(reverse=True)
+    return [key for _sc, key in scored[:k]]
+
+
+def _rail_prefix(text, rails, offset, m):
+    """Rail Fence çözümünün ilk m karakteri (tam çözüm yapmadan; ön eleme için)."""
+    n = len(text)
+    cyc = 2 * rails - 2
+
+    def row(i):
+        q = (i + offset) % cyc
+        return q if q < rails else cyc - q
+    # her rayın uzunluğu ve şifreli metindeki başlangıcı
+    lengths = [0] * rails
+    for i in range(n):
+        lengths[row(i)] += 1
+    start = [0] * rails
+    for r in range(1, rails):
+        start[r] = start[r - 1] + lengths[r - 1]
+    seen = [0] * rails
+    out = []
+    for i in range(min(m, n)):
+        r = row(i)
+        out.append(text[start[r] + seen[r]])
+        seen[r] += 1
+    return "".join(out)
+
+
+def _magic_leaf(text, k, poll=None):
+    """Bir metne uygulanan uç adımlar: [(araç adı, parametre metni, çıktı, kayıt, permütasyon mu)].
+
+    Her aile en iyi k varyantı verir (ön eleme ucuz istatistikle, son seçim anlam puanıyla)."""
+    from .scoring import meaning, quad_avg
+    ops = _leaf_ops()
+    out = []
+
+    def run(key, kw):
+        try:
+            r = ops[key].run(text, kw)
+        except Exception:
+            return None
+        return r if r and r != text else None
+
+    def best_k(cands, perm):
+        """cands: [(ön eleme puanı, parametre metni, kw, araç anahtarı)] → en iyi k (anlamla)."""
+        cands.sort(key=lambda c: -c[0])
+        pool = cands if len(text) <= _LEAF_FULL_LEN else cands[:10]
+        scored = []
+        for _pre, label, kw, key in pool[:max(10, 3 * k)]:
+            if poll is not None and poll():
+                break
+            r = run(key, kw)
+            if r is not None:
+                scored.append((meaning(r, perm=perm), label, kw, key, r))
+        scored.sort(key=lambda c: -c[0])
+        for _m, label, kw, key, r in scored[:k]:
+            # XOR aracı temizlenmiş bayt gövdesiyle çalışır: kayıt sonradan doğrulanır
+            out.append((ops[key].name, label, r, (ops[key], kw, key != "xor"), perm))
+
+    n = len(text)
+    perm_ok = _permutation_like(text)
+    if perm_ok:
+        r = run("rev", {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+        if r is not None:
+            out.append((ops["rev"].name, "birim=Karakter", r,
+                        (ops["rev"], {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}, True), True))
+        # Rail Fence: ray × kaydırma; ön eleme çözümün ilk 200 karakterinin dörtlü ortalamasıyla
+        # (tam çözüm yalnız en iyi adaylara yapılır)
+        rails = []
+        for rr in range(2, min(_LEAF_MAX_RAILS, n // 2) + 1):
+            if poll is not None and poll():
+                break
+            for off in range(0, 2 * rr - 2):
+                kw = {"direction": "Decode", "rails": rr, "offset": off}
+                rails.append((quad_avg(_rail_prefix(text, rr, off, 200)) or -99.0,
+                              f"ray={rr}, kaydırma={off}", kw, "rail"))
+        best_k(rails, True)
+        cols = []
+        for c in range(2, min(_LEAF_MAX_COLS, n // 2) + 1):
+            kw = {"direction": "Decode", "cols": c}
+            r = run("scy", kw)
+            if r is not None:
+                cols.append((quad_avg(r) or -99.0, f"sütun={c}", kw, "scy"))
+        best_k(cols, True)
+        if n >= 4:
+            root = max(1, int(round(math.sqrt(n))))
+            spins = []
+            for spin in ("Saat yönü (⟳)", "Saat tersi (⟲)"):
+                for c in [root] + [d for d in _divisors(n) if d != root]:
+                    kw = {"direction": "Decode", "spin": spin, "cols": c, "pad": ""}
+                    r = run("spi", kw)
+                    if r is not None:
+                        spins.append((quad_avg(r) or -99.0, f"yön={spin}, sütun={c}", kw, "spi"))
+            best_k(spins, True)
+    # Affine: 311 anahtar ki-kare ile (yalnız harf metninde; denetim ve sayım örnekle)
+    smp = _caesar_sample(text)
+    if _alpha_ok(smp):
+        letters = [c for c in smp.lower() if "a" <= c <= "z"]
+        if len(letters) >= 12:
+            from math import gcd
+            cnt = Counter(ord(c) - 97 for c in letters)
+            L = len(letters)
+            ranked = []
+            for a in (x for x in range(1, 26) if gcd(x, 26) == 1):
+                ainv = pow(a, -1, 26)
+                for b in range(26):
+                    if a == 1 and b == 0:
+                        continue
+                    chi = 0.0
+                    for y, m in cnt.items():
+                        p = _EN_FREQ[chr(97 + (ainv * (y - b)) % 26)]
+                        chi += (m - L * p) ** 2 / (L * p)
+                    ranked.append((-chi, f"a={a}, b={b}", {"direction": "Decode", "a": a, "b": b}, "aff"))
+            best_k(ranked, False)
+    # Tek bayt XOR: her bayt yorumunda histogramla en iyi k anahtar; çıktı hızlı tablo
+    # çevirisiyle üretilir, araç kaydı adaylar kesinleşince doğrulanır (_resolve_specs)
+    forms = [(fmt, body) for fmt, body in _byte_forms(text)] + [("UTF-8", text)]
+    xs = []
+    for fmt, body in forms:
+        if poll is not None and poll():
+            break
+        try:
+            raw = _bytes_from(body, fmt) if fmt != "UTF-8" else text.encode("utf-8")
+        except Exception:
+            continue
+        if len(raw) < 4:
+            continue
+        for key in _best_xor1(raw, k):
+            r = raw.translate(_XOR_TABLES[key]).decode("utf-8", "replace")
+            # hızlı ön eleme: baştaki 512 karakter okunur değilse anlam puanı hesaplanmaz
+            if r and r != text and _printable_ratio(r[:512]) >= 0.85:
+                kw = {"key": f"{key:02x}", "key_fmt": "Hex", "in_fmt": fmt, "out_fmt": "UTF-8"}
+                xs.append((meaning(r), f"anahtar=0x{key:02x}, {fmt} girdi", kw, r))
+    xs.sort(key=lambda c: -c[0])
+    for _m, label, kw, r in xs[:k]:
+        out.append((ops["xor"].name, label, r, (ops["xor"], kw, False), False))
+    # İkili dizi → metin (tam iki simgeli metin)
+    if len(set(re.sub(r"\s", "", text))) == 2:
+        try:
+            cands = ops["bin"].candidates(text, {})
+        except Exception:
+            cands = []
+        base = {prm.name: prm.default for prm in ops["bin"].params()}
+        for _sc, label, r, apply in cands[:k]:
+            kw = dict(base, **apply)
+            if r and r != text:
+                out.append((ops["bin"].name, label, r, (ops["bin"], kw, False), False))
+    return out
+
+
+#: Otomatik analizde her katmanın düğümleri ÖNCELİK sırasıyla açılır (0.5·anlam +
+#: 0.5·kodlanmışlık): bütçe dolduğunda umut verici dallar önce taranmış olur. Bütçe dolmazsa
+#: sonuç kümesi ve zincir uzunlukları sırasız taramayla aynıdır. False → ekleme sırası.
+MAGIC_BEST_FIRST = True
+
+_HEX_SET = frozenset("0123456789abcdefABCDEF")
+_B64_SET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+_B32_SET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=")
+_ENC_PCT_RE = re.compile(r"%[0-9A-Fa-f]{2}|&#?\w+;")
+
+
+def encodedness(text):
+    """Metin bir kodlama ara çıktısına ne kadar benziyor (dar tanım): 1 = kümeye sığıyor VE
+    kümeye özgü işaret taşıyor (hex: çift uzunluk + rakam; ikili; Mors; ondalık bayt listesi;
+    Base32: büyük harf + 2–7/=; Base64: rakam ya da +/= ve dolguluysa 4'ün katı); 0.5 = URL/HTML
+    kaçışları ya da en az iki QP kaçışı; 0 = diğer her şey (yalnız harften oluşan metin dahil)."""
+    t = "".join(text.split())
+    if not t:
+        return 0.0
+    cs = set(t)
+    if cs <= _HEX_SET and len(t) % 2 == 0 and any(c.isdigit() for c in t):
+        return 1.0
+    if cs <= set("01") and len(t) >= 8:
+        return 1.0
+    if cs <= set(".-/") and len(t) >= 4:
+        return 1.0
+    if re.fullmatch(r"\d{1,3}(?:[ ,]+\d{1,3})+", text.strip()):
+        return 1.0
+    if cs <= _B32_SET and any(c in "234567=" for c in t) and any(c.isalpha() for c in t):
+        return 1.0
+    if cs <= _B64_SET and any(c.isdigit() or c in "+/=" for c in t):
+        if "=" not in t or len(t) % 4 == 0:
+            return 1.0
+    core = text.rstrip().rstrip("=")
+    if _ENC_PCT_RE.search(text) or len(_QP_RE.findall(core)) >= 2:
+        return 0.5
+    return 0.0
+
+
 #: Magic anahtar kaynağı seçenekleri (Param 'key_sources')
 KEY_SOURCES_OFF = "Kapalı"
 KEY_SOURCES_FIELD = "Yalnız anahtar alanı"
@@ -754,7 +1107,29 @@ class AutoAnalyzeOp(Operation):
                       help="Kapalı: anahtarlı şifre denenmez. Yalnız anahtar alanı: yalnız "
                            "yukarıdaki anahtar (ya da genel anahtar). Anahtar + işaretli Pano: "
                            "ayrıca Pano'da 'anahtar adayı' işaretli maddeler (bunlar kayda "
-                           "girmez; o anki Pano'ya göre çalışır).")]
+                           "girmez; o anki Pano'ya göre çalışır)."),
+                Param("time_budget", "Süre sınırı (sn)", "float", default=3.0, minimum=0.5,
+                      maximum=60.0, advanced=True,
+                      help="Aramanın en çok süresi. Dolarsa o ana kadar bulunanlar gösterilir ve "
+                           "profil durma nedenini yazar; şeritteki '2× artır' ile büyütülebilir."),
+                Param("max_nodes", "Düğüm bütçesi", "int", default=20000, minimum=1000,
+                      maximum=1000000, advanced=True,
+                      help="Denenecek en çok adım sayısı. Süre sınırından bağımsızdır; hangisi "
+                           "önce dolarsa arama orada durur."),
+                Param("leaf_nodes", "Uç adım düğüm sayısı", "int", default=40, minimum=1,
+                      maximum=500, advanced=True,
+                      help="Uç adımların (Ters çevir, Affine, tek bayt XOR, Rail Fence, Scytale, "
+                           "Spiral, İkili dizi) uygulandığı en umut verici düğüm sayısı."),
+                Param("leaf_k", "Uç adım varyant sayısı (k)", "int", default=2, minimum=1,
+                      maximum=10, advanced=True,
+                      help="Her uç adım ailesinden tutulan en iyi varyant sayısı. Tam tarama "
+                           "Tam Brute-Force'tadır."),
+                Param("top_n", "Anahtarlı katman düğüm sayısı", "int", default=3, minimum=1,
+                      maximum=20, advanced=True,
+                      help="Anahtarlı şifrelerin girdiye ek olarak denendiği en umut verici "
+                           "ara sonuç sayısı."),
+                Param("deep_steps", "Derin (uç) adımlar", "bool", default=True, advanced=True,
+                      help="Kapalıyken uç adımlar denenmez (daha hızlı, daha az aday).")]
 
     #: Arayüz bu aracı arka plan iş parçacığında çalıştırır (gui/magic_worker.py).
     background = True
@@ -764,7 +1139,8 @@ class AutoAnalyzeOp(Operation):
     #: Kayıtta olmayan parametrelerin eski davranışı (v1.29 kaydı: anahtar yok).
     #: `key_sources` bilinçli olarak burada YOK: tek-araç modunda eski kayıt yeni varsayılanı
     #: ('Anahtar + işaretli Pano') alır; reçete düğümlerinde bkz. node_legacy_defaults.
-    legacy_defaults = {"key": ""}
+    legacy_defaults = {"key": "", "time_budget": 3.0, "max_nodes": 20000, "leaf_nodes": 40,
+                       "leaf_k": 2, "top_n": 3, "deep_steps": True}
     #: Reçete DÜĞÜMÜ kaydında olmayan parametreler: eski düğümde Pano kanalı kapalı kalır.
     node_legacy_defaults = {"key": "", "key_sources": KEY_SOURCES_FIELD}
 
@@ -828,7 +1204,7 @@ class AutoAnalyzeOp(Operation):
 
         meaning_of = {}     # metin → anlam puanı (anahtarlı katman en iyi düğümleri seçer)
 
-        def record_v2(steps, text, is_shift=False, perm=False, extra_ok=True):
+        def record_v2(steps, text, is_shift=False, perm=False, rel_base=None):
             """Aday kaydı (v2): anlam puanı ≥ eşik → ranked, okunur ama altında → other.
             Hiçbir okunur aday silinmez; yalnız kaydırmalı şifrenin İngilizce/Türkçe'ye
             dönüşmeyen çıktısı (her harf-metnine uygulanır) aday değildir."""
@@ -850,7 +1226,10 @@ class AutoAnalyzeOp(Operation):
             # Çok kısa metnin kaydırması (ör. 'bhe' → ROT13 'our') tesadüfen sözcük olur:
             # aday sayılır ama `ranked`a değil `other`a girer.
             short_shift = is_shift and sum(c.isalpha() for c in text) < 6
-            if m >= MEANING_MIN and not short_shift:
+            # Permütasyon çıktısı girdiyle aynı harfleri taşır: ancak dil puanı girdininkinden
+            # belirgin iyiyse (+0.10) aday sayılır, yoksa "diğer okunur"a gider
+            weak_perm = rel_base is not None and m < max(MEANING_MIN, rel_base + 0.10)
+            if m >= MEANING_MIN and not short_shift and not weak_perm:
                 sc = magic_rank(rd, m, n)
                 prev = best.get(text)
                 if prev is None or sc > prev[1]:
@@ -917,8 +1296,9 @@ class AutoAnalyzeOp(Operation):
         # Süre bütçesi aramayı kapsar; girdi profili (480 KB'ta yarım saniyeyi bulabilir) dışarıda.
         t0 = time.monotonic()
         # Anahtar varsa genişletme bütçenin %60'ını kullanır, kalanı anahtarlı katmanındır
+        leafy = v2 and MAGIC_LEAF_STEPS and p.get("deep_steps", True) is not False
         expand_budget = (None if time_budget is None else
-                         (time_budget * 0.6 if pool and time_budget > 0 else time_budget))
+                         (time_budget * 0.6 if (pool or leafy) and time_budget > 0 else time_budget))
         stop_reason = "done"
         last_progress = t0
 
@@ -947,9 +1327,17 @@ class AutoAnalyzeOp(Operation):
         sweep = []
         frontier = [([], s)]  # (steps, text)
         expanded = []         # genişletilen düğümler (adımlar, metin) — anahtarlı katman adayları
+        cheap_on = v2 and MAGIC_CHEAP_STEPS and p.get("cheap_steps", True) is not False
+        cheap_tried = 0
+        best_first = v2 and MAGIC_BEST_FIRST and p.get("best_first", True) is not False
+        queue_left = 0
         for _level in range(depth):
             nxt = []
-            for steps, text in frontier:
+            if best_first and _level > 0 and len(frontier) > 1:
+                # Katman içi öncelik: anlamlı ya da kodlanmış görünen ara sonuç önce açılır
+                frontier.sort(key=lambda st_t: -(0.5 * meaning_of.get(st_t[1], 0.0)
+                                                 + 0.5 * encodedness(st_t[1])))
+            for fi, (steps, text) in enumerate(frontier):
                 if not text:
                     continue
                 for name, fn in DECODERS:
@@ -989,7 +1377,32 @@ class AutoAnalyzeOp(Operation):
                     nxt.append((nsteps, t2))
                     expanded.append((nsteps, t2))
                 if truncated:
+                    queue_left = len(frontier) - fi + len(nxt)
                     break
+                if cheap_on:
+                    for name, params, t2, spec in _magic_cheap(text):
+                        if should_stop and should_stop():
+                            stop_reason = "user"
+                        elif nodes >= max_nodes:
+                            stop_reason = "nodes"
+                        elif expand_budget is not None and (time.monotonic() - t0) > expand_budget:
+                            stop_reason = "time"
+                        if stop_reason != "done":
+                            truncated = True
+                            break
+                        nodes += 1
+                        cheap_tried += 1
+                        if t2 in seen:
+                            continue
+                        nsteps = steps + [_make_step(name, params, t2, spec if specs else None,
+                                                     text, spec_cache)]
+                        record(nsteps, t2)
+                        seen.add(t2)
+                        nxt.append((nsteps, t2))
+                        expanded.append((nsteps, t2))
+                    if truncated:
+                        queue_left = len(frontier) - fi + len(nxt)
+                        break
             frontier = nxt
             if not frontier or truncated:
                 break
@@ -998,6 +1411,47 @@ class AutoAnalyzeOp(Operation):
             if t and t not in seen:
                 spec = _decoder_spec("URL kodlama", None, s, t) if specs else None
                 record([_make_step("URL kodlama", "—", t, spec, s, spec_cache)], t)
+        if cheap_on:
+            profile.append(f"Ek adımlar (URL/HTML/QP, sıkıştırma, Base36/62): {cheap_tried} uygulandı")
+        leaf_on = v2 and MAGIC_LEAF_STEPS and p.get("deep_steps", True) is not False
+        leaf_done = 0
+        if leaf_on and stop_reason == "done":
+            leaf_n = max(1, int(p.get("leaf_nodes", 40)))
+            leaf_k = max(1, int(p.get("leaf_k", 2)))
+            cand_nodes = sorted((n for n in expanded if n[0][-1][0] not in _SHIFTS),
+                                key=lambda st_t: (-meaning_of.get(st_t[1], 0.0), len(st_t[0])))
+            leaf_budget = None if time_budget is None else (
+                time_budget * (0.8 if pool else 1.0))
+            for steps0, text0 in [([], s)] + cand_nodes[:leaf_n - 1]:
+                now = time.monotonic()
+                if should_stop and should_stop():
+                    stop_reason = "user"
+                elif nodes >= max_nodes:
+                    stop_reason = "nodes"
+                elif leaf_budget is not None and (now - t0) > leaf_budget:
+                    stop_reason = "time" if not pool else stop_reason
+                    break
+                if stop_reason != "done":
+                    break
+                if progress and now - last_progress >= 0.25:
+                    last_progress = now
+                    progress(snapshot())
+                leaf_done += 1
+                base_l = _lang(_sample(text0))
+                for name, params, r, spec, perm in _magic_leaf(text0, leaf_k, poll_stop):
+                    nodes += 1
+                    if r in seen:
+                        continue
+                    lstep = _make_step(name, params, r, spec if specs else None, text0, spec_cache)
+                    # Kısa çıktı (< 12 harf) uç adımlarda tesadüfen sözcük olur ('tac' → 'cat'):
+                    # aday sayılır ama yalnız "diğer okunur"a girer (rel_base=1 → zayıf)
+                    short = sum(c.isalpha() for c in r) < 12
+                    record_v2(steps0 + [lstep], r, perm=perm,
+                              rel_base=1.0 if short else (base_l if perm else None))
+            if stop_reason != "done":
+                truncated = True
+            profile.append(f"Uç adımlar: en iyi {int(p.get('leaf_k', 2))} varyant · "
+                           f"{leaf_done} düğüm")
         key_pairs = [0, 0]      # [denenen, planlanan] anahtar × düğüm
         if pool:
             # Kök + anlam puanı en yüksek top_n genişletilmiş düğüm (eşitlikte az adımlı).
@@ -1076,8 +1530,9 @@ class AutoAnalyzeOp(Operation):
         if stop_reason == "user":
             profile.append(f"Durduruldu ({nodes} düğüm); sonuçlar o ana kadar bulunanlardır.")
         elif truncated:
-            profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm); derinlik tam taranamadı — "
-                           f"süreyi/derinliği artırabilirsiniz.")
+            left = f"; kuyrukta {queue_left} düğüm kaldı" if queue_left else ""
+            profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm){left}; derinlik tam "
+                           f"taranamadı — süreyi/derinliği artırabilirsiniz.")
 
         ranked = sorted([(sc, steps) for _txt, (steps, sc) in best.items()],
                         key=lambda x: (-x[0], len(x[1])))
@@ -1091,7 +1546,7 @@ class AutoAnalyzeOp(Operation):
         # "brute" ve "top" eski tüketiciler için sabit durur: Magic aday listesini kırpmaz.
         st = {"empty": False, "profile": profile, "note": note,
               "ranked": ranked, "brute": [], "input": s, "sweep": sweep, "top": None,
-              "stats": {"nodes": nodes, "stop_reason": stop_reason,
+              "stats": {"nodes": nodes, "stop_reason": stop_reason, "queue_left": queue_left,
                         "keys": [(k, src, lab) for k, src, lab in pool],
                         "key_pairs": tuple(key_pairs)}}
         if v2:
@@ -1114,7 +1569,9 @@ class AutoAnalyzeOp(Operation):
         else:
             for score, steps in st["ranked"]:
                 final = steps[-1][2]
-                out.append(f"[{score*100:5.1f}%] {_short(final)}")
+                kl = magic_key_label(steps)
+                out.append(f"[{score*100:5.1f}%] {_short(final)}"
+                           + (f"   [anahtar: {kl}]" if kl else ""))
                 for i, (algo, params, res, *_rest) in enumerate(steps, 1):
                     pstr = f" [{params}]" if params and params != "—" else ""
                     out.append(f"      {i}. {algo}{pstr} → {_short(res)}")
@@ -1131,6 +1588,27 @@ class AutoAnalyzeOp(Operation):
             for name, res in st["sweep"]:
                 out.append(f"• {name}: {_short(res) if res is not None else '(uygulanamadı)'}")
         return "\n".join(out)
+
+
+_KEY_SOURCE_LABEL = {"global": "genel anahtar", "field": "anahtar alanı"}
+
+
+def magic_key_label(steps):
+    """Adaydaki anahtarlı adımın anahtarı ve kaynağı: 'LEMON (sha256) · Pano: not' — anahtar
+    TAM yazılır; anahtarlı adım yoksa ''."""
+    for step in steps:
+        spec = step[3] if len(step) > 3 and isinstance(step[3], dict) else None
+        if not spec or not spec.get("key_origin"):
+            continue
+        key = spec["key_origin"]
+        derive = spec.get("derive")
+        if derive and derive != "raw":
+            key = f"{key} ({derive})"
+        src = spec.get("key_source")
+        where = (f"Pano: {spec.get('key_label', '')}" if src == "pinned"
+                 else _KEY_SOURCE_LABEL.get(src, ""))
+        return f"{key} · {where}" if where else key
+    return ""
 
 
 def _pv70(t):

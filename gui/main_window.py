@@ -49,7 +49,7 @@ from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
 from .flow import FlowDialog
-from .magic_worker import MagicWorker, MagicStrip, stop_worker
+from .magic_worker import MagicWorker, MagicStrip, MagicCrumb, stop_worker
 
 
 # ★ GSMG — favori araçların İLK varsayılan listesi. Kullanıcı ağaçta sağ-tıkla
@@ -982,6 +982,9 @@ class MainWindow(QMainWindow):
         self._magic_gen = 0
         self._magic_worker = None
         self._magic_ctx = None        # (nesil, araç, girdi metni) — sonuç bayatsa atılır
+        self._magic_partial_n = -1    # son çizilen ara görüntünün aday sayısı
+        #: "Bu adaydan Magic'e devam et": (önek adımları, önekin girdisi, önekin sonucu)
+        self._magic_prefix = None
         self._key_timer = QTimer(self)
         self._key_timer.setSingleShot(True)
         self._key_timer.setInterval(self._LIVE_DELAY_MS)
@@ -1334,8 +1337,11 @@ class MainWindow(QMainWindow):
         self._set_label(self.out_stats, "boş")
         # Hata çıktı DEĞİLDİR: şeridin hemen altındaki bantta durur, çıktı boş kalır
         self.error_band = out_box.add(ErrorBand())
+        self.magic_crumb = out_box.add(MagicCrumb())
+        self.magic_crumb.forget_requested.connect(self._forget_magic_prefix)
         self.magic_strip = out_box.add(MagicStrip())
         self.magic_strip.stop_requested.connect(self._stop_magic)
+        self.magic_strip.grow_requested.connect(self._grow_magic_budget)
         self.find_bar = out_box.add(FindBar(self.output))
         self._watch_find_navigation()
         out_box.add(self.output, 1)
@@ -1419,6 +1425,7 @@ class MainWindow(QMainWindow):
 
         # Girdi değişimi (tek araç ya da reçete kaynağı)
         self.input.textChanged.connect(self._on_input_changed)
+        self.input.textChanged.connect(self._check_magic_prefix)
         self._chain_tab_order()
         # Girdi/çıktı istatistikleri (karakter/harf/rakam/boşluk/satır + en sık karakter)
         self.input.textChanged.connect(self._in_stats_timer.start)
@@ -3012,8 +3019,16 @@ class MainWindow(QMainWindow):
 
     def _connect_rich_output(self):
         out = self.output
-        out.flow_requested.connect(self._open_flow)
+        # Magic'e devam edilmiş adayda akış ve "Reçete olarak aç" önek zinciriyle birlikte kurulur
+        out.flow_requested.connect(self._flow_candidate)
         self._connect_candidate_signals(out)
+        out.open_as_recipe.disconnect(self._open_as_recipe)
+        out.open_as_recipe.connect(self._open_candidate_as_recipe)
+        out.continue_magic.connect(self._continue_magic)
+        out.make_global_key.connect(self._set_global_key_from_pin)
+        out.pin_as_key.connect(self._pin_candidate_as_key)
+        out.send_to_tool.connect(self._send_candidate_to_tool)
+        out.tool_provider = self._magic_tools
         out.apply_requested.connect(self._apply_candidate)
         out.candidate_selected.connect(self._refresh_actions)
 
@@ -3136,7 +3151,13 @@ class MainWindow(QMainWindow):
                 consts += 1
                 node["key_linked"] = False
             else:
-                node["key_linked"] = False      # kayıtlı anahtar aynen kullanılır
+                # Genel anahtardan gelen (türetilmemiş) anahtarlı adım bağlı açılır: "genel anahtar
+                # her anahtar alanına gider". Pano / alan anahtarı ve türetilmiş (md5/sha256)
+                # anahtar sabit açılır (düğüm değeri aracın gerçek değeridir).
+                spec = st[3] if len(st) > 3 and isinstance(st[3], dict) else {}
+                node["key_linked"] = (spec.get("key_source") == "global"
+                                      and spec.get("derive") in (None, "", "raw")
+                                      and key_param(op) is not None)
             if parent is None:
                 root = node
             else:
@@ -3151,6 +3172,75 @@ class MainWindow(QMainWindow):
         self._rebuild_recipe_tree(select=built[-1])
         self._say(f"Reçete olarak açıldı: {len(built)} adım"
                   + (f" · {consts} sabit metin adımı" if consts else ""))
+
+    # ------------------------------------------------ Otomatik analiz adayından ileri taşıma
+    def _with_prefix(self, steps, inp):
+        """Magic'e devam edilmiş bir adayın adımlarının başına önek zinciri eklenir (girdi önekin
+        girdisi olur); önek yoksa ya da aday önekin sonucundan gelmiyorsa olduğu gibi."""
+        pre = self._magic_prefix
+        if pre and inp == pre[2]:
+            return list(pre[0]) + list(steps), pre[1]
+        return list(steps), inp
+
+    def _open_candidate_as_recipe(self, steps, inp):
+        steps, inp = self._with_prefix(steps, inp)
+        self._open_as_recipe(steps, inp)
+
+    def _flow_candidate(self, steps, inp):
+        steps, inp = self._with_prefix(steps, inp)
+        self._open_flow(steps, inp)
+
+    def _continue_magic(self, steps, inp):
+        """Adayın sonucu yeni girdi olur, adımları önek olarak saklanır (kırıntıda görünür)."""
+        if not steps:
+            return
+        full, src = self._with_prefix(steps, inp)
+        result = str(steps[-1][2])
+        self._magic_prefix = (full, src, result)
+        self._prefix_guard = True
+        try:
+            self.input.setPlainText(result)
+        finally:
+            self._prefix_guard = False
+        self.magic_crumb.set_prefix(full)
+        self.run_op()
+
+    def _forget_magic_prefix(self, *_):
+        self._magic_prefix = None
+        self.magic_crumb.set_prefix(None)
+
+    def _check_magic_prefix(self):
+        """Girdi elle değişti: önek artık bu girdiye ait değil → unutulur ve söylenir."""
+        if getattr(self, "_prefix_guard", False) or self._magic_prefix is None:
+            return
+        if self.input.toPlainText() != self._magic_prefix[2]:
+            self._forget_magic_prefix()
+            self._say("Önceki zincir unutuldu: girdi değişti", "warn")
+
+    def _pin_candidate_as_key(self, text, note):
+        self.pinboard.add_item(text, note=note, key=True)
+        self._say(f"{strings.PANO}'ya anahtar adayı olarak eklendi")
+
+    def _send_candidate_to_tool(self, steps, inp, tool):
+        """Adayın zinciri reçete köküne dönüşür, seçilen araç son adımın ÇOCUĞU olur."""
+        steps, inp = self._with_prefix(steps, inp)
+        before = self.recipe
+        self._open_as_recipe(steps, inp)
+        if self.recipe is before:
+            return                          # kullanıcı vazgeçti
+        self._add_to_recipe(tool, as_child=True)
+
+    def _magic_tools(self):
+        """"Araca gönder" listesi: favoriler, yoksa sık kullanılan kodlama/klasik araçlar."""
+        names = []
+        try:
+            names = list(self.favorites)
+        except Exception:
+            names = []
+        if not names:
+            names = ["Vigenère", "Base64", "XOR (anahtarlı)", "AES", "Spiral kodlama"]
+        return [n for n in names if self.registry.get(n) is not None
+                and not getattr(self.registry.get(n), "background", False)]
 
     def _step_spec(self, step, prev):
         """Adımın (araç, değerler) çifti: doğrulanan gerçek araç ya da "Sabit metin"."""
@@ -5183,6 +5273,7 @@ class MainWindow(QMainWindow):
         if old is not None:
             stop_worker(old, 0)         # beklemeden: sonucu nesil denetimiyle atılır
         self._magic_ctx = (gen, op, text)
+        self._magic_partial_n = -1
         worker = MagicWorker(gen, type(op)(), text, vals, self)
         worker.progress.connect(self._on_magic_progress)
         worker.done.connect(self._on_magic_done)
@@ -5192,6 +5283,19 @@ class MainWindow(QMainWindow):
             self.out_box.header.set_badge("güncelleniyor", "link")
         worker.start()
 
+    def _grow_magic_budget(self, reason):
+        """Şeritteki "Bütçeyi 2× artır": dolan sınırı (süre en çok 60 sn, düğüm en çok 1 000 000)
+        iki katına çıkarır; değer panelde (dolayısıyla kayıtta) kalır ve arama yeniden başlar."""
+        vals = self.params.values()
+        if reason == "time" and "time_budget" in vals:
+            vals["time_budget"] = min(60.0, float(vals["time_budget"]) * 2)
+        elif reason == "nodes" and "max_nodes" in vals:
+            vals["max_nodes"] = min(1_000_000, int(vals["max_nodes"]) * 2)
+        else:
+            return
+        self.params.set_values(vals)
+        self._after_param_edit()        # kayıt (toolParams / düğüm) + yeniden çalıştırma
+
     def _stop_magic(self):
         """Şeritteki Durdur: arama o ana kadarki sonuçla biter (sonuç yine yazılır)."""
         if self._magic_worker is not None:
@@ -5199,22 +5303,17 @@ class MainWindow(QMainWindow):
             self.magic_strip.stop_btn.setEnabled(False)
 
     def _on_magic_progress(self, gen, snap):
+        """Ara görüntü yalnız şerittedir (düğüm, süre, aday sayısı ve en iyi adayın zinciri).
+        Aday listesi bitişte bir kez çizilir: uzun adayların ara çizimi ana iş parçacığını
+        40–80 ms tutuyor ve arama sürerken arayüzün akıcılığını bozuyordu."""
         if gen != self._magic_gen or not self.magic_strip.is_running():
             return
         n = snap.get("ranked_total", 0)
         part = snap.get("ranked") or []
-        more = f" ({len(part)} gösteriliyor, toplam {n})" if n > len(part) else ""
+        best = " → ".join(str(st[0]) for st in part[0][1]) if part else ""
         self.magic_strip.set_running(
             f"Taranıyor · {snap.get('nodes', 0)} düğüm · {snap.get('elapsed', 0.0):.1f} sn · "
-            f"{n} aday{more}")
-        if part:
-            # Ara görüntü: o ana kadarki en iyi adaylar (bitişte tam liste yazılır)
-            ctx = self._magic_ctx
-            self.output.set_magic({"empty": False, "input": ctx[2] if ctx else "",
-                                   "profile": [f"Taranıyor… ara sonuç: {snap.get('nodes', 0)} düğüm"
-                                               f"{more or f' ({n} aday)'}"],
-                                   "note": "", "ranked": part, "brute": [], "sweep": [],
-                                   "top": None})
+            f"{n} aday" + (f" · en iyi: {best}" if best else ""))
 
     def _on_magic_done(self, gen, st):
         if gen != self._magic_gen:
@@ -5233,11 +5332,18 @@ class MainWindow(QMainWindow):
             self._show_error(st["error"])
             self._say(f"✖ {st['error']}", "err")
             return
-        reason = (st.get("stats") or {}).get("stop_reason", "done")
+        stats = st.get("stats") or {}
+        reason = stats.get("stop_reason", "done")
         n = len(st.get("ranked", []))
-        self.magic_strip.set_finished({"user": f"Durduruldu: {n} aday (o ana kadar)",
-                                       "time": f"Bütçe doldu (süre): {n} aday",
-                                       "nodes": f"Bütçe doldu (düğüm): {n} aday"}.get(reason, ""))
+        vals = self.params.values()
+        left = stats.get("queue_left")
+        tail = f", kuyrukta {left}" if left else ""
+        self.magic_strip.set_finished(
+            {"user": f"Durduruldu: {n} aday (o ana kadar)",
+             "time": f"Bütçe doldu (süre): {vals.get('time_budget', 3.0):g} sn, "
+                     f"{stats.get('nodes', 0)} düğüm{tail} · {n} aday",
+             "nodes": f"Bütçe doldu (düğüm): {stats.get('nodes', 0)} düğüm{tail} · {n} aday"}
+            .get(reason, ""), reason)
         self._show_magic(ctx[1], st)
 
     def _show_magic(self, op, st):
@@ -5305,7 +5411,11 @@ class MainWindow(QMainWindow):
             if rich is not None and node.get("result") is not None and not node.get("error"):
                 try:                    # Otomatik analiz düğümü: tıklanabilir zengin görünüm
                     if st is None:      # araç tek hesapla üretemiyor → ayrıca hesapla
-                        st = rich(node["input"], self._resolve_node(node))
+                        if getattr(node["op"], "background", False):
+                            st = engine.cached_rich(node["op"], node["input"],
+                                                    self._resolve_node(node))
+                        else:
+                            st = rich(node["input"], self._resolve_node(node))
                     self.output.set_magic(st)
                 except Exception:
                     pass
