@@ -142,8 +142,9 @@ class BruteDialogTest(unittest.TestCase):
             except RuntimeError:
                 pass        # test içinde zaten silindi
         _env.pump(30)
-        import gui.brute as gb
-        gb._last_families.clear()       # aile seçimi sonraki teste taşınmasın
+        from gui.brute import FAMILIES_KEY
+        from gui.settings import settings
+        settings().remove(FAMILIES_KEY)     # kalıcı aile seçimi sonraki teste taşınmasın
 
     def _dialog(self, fake):
         from gui.brute import BruteForceDialog
@@ -204,15 +205,16 @@ class BruteDialogTest(unittest.TestCase):
             self.assertTrue(dlg.worker.wait(10000))
 
     def test_filter_is_debounced(self):
+        # UX planı Aşama 8c: filtre aday tablosunun süzgecidir (250 ms gecikmeli)
         dlg = self._finished_dialog()
-        with mock.patch.object(dlg.output, "set_brute_results",
-                               wraps=dlg.output.set_brute_results) as spy:
+        proxy = dlg.table.proxy
+        with mock.patch.object(proxy, "set_text", wraps=proxy.set_text) as spy:
             for txt in ("t", "th", "the"):
                 dlg.filter.setText(txt)
-            self.assertEqual(spy.call_count, 0, "her tuşta yeniden çizim olmamalı")
+            self.assertEqual(spy.call_count, 0, "her tuşta yeniden süzme olmamalı")
             _env.pump(600)
             self.assertEqual(spy.call_count, 1)
-            self.assertEqual(spy.call_args[0][1], "the")
+            self.assertEqual(spy.call_args[0][0], "the")
 
     def test_status_line_mentions_other_readable_outputs(self):
         res = {"profile": [], "ranked": [], "brute": [], "sweep": [], "input": "x", "depth": 4,
@@ -224,7 +226,8 @@ class BruteDialogTest(unittest.TestCase):
             if dlg._result is not None and not dlg._flush.isActive():
                 break
         self.assertIn("1 diğer okunur", dlg.status.text())
-        self.assertIn("btcseed 9f86", dlg.output.toPlainText())
+        self.assertIn("btcseed 9f86", dlg.table.plain_text())
+        self.assertEqual(dlg.table.model.candidate(0)["kind"], "other")
 
     def test_flow_window_is_reused_not_piled_up(self):
         # UX planı Aşama 1: tek FlowDialog örneği set_flow ile yeniden doldurulur
@@ -321,7 +324,8 @@ class BruteDialogTest(unittest.TestCase):
         self.assertTrue(dlg.worker.wait(10000))
         _env.pump(300)
         self.assertFalse(dlg._flush.isActive(), "kalan döküm tek seferde basılıp sonuçlar hemen gösterilmeli")
-        self.assertIn("sonuc metni", dlg.output.toPlainText())
+        self.assertIn("sonuc metni", dlg.table.plain_text())
+        self.assertEqual(dlg.tabs.currentIndex(), 0, "durdurulunca Sonuçlar sekmesine geçilir")
         self.assertTrue(dlg.start_btn.isEnabled())
         self.assertIn("satir 899", dlg.log_view.toPlainText(), "dökümün sonu kaybolmamalı")
         self.assertIn("Durduruldu", dlg.log_view.toPlainText())
@@ -388,9 +392,14 @@ class BruteDialogTest(unittest.TestCase):
         sig = inspect.signature(gb.BruteWorker.__init__)
         self.assertNotIn("op", sig.parameters, "kullanılmayan parametre")
         self.assertEqual(sig.parameters["depth"].default, 4, "diyalogla aynı varsayılan")
-        # ana pencerenin çağrı biçimi çalışmaya devam etmeli: (op, text, keys, depth, parent)
-        self.assertEqual(list(inspect.signature(gb.BruteForceDialog.__init__).parameters)[1:],
-                         ["op", "text", "keys", "depth", "parent"])
+        # ana pencerenin çağrı biçimi çalışmaya devam etmeli: (op, text, keys, depth, parent);
+        # UX planı Aşama 8a'nın yenileri yalnız anahtar sözcükle verilir
+        params = inspect.signature(gb.BruteForceDialog.__init__).parameters
+        self.assertEqual(list(params)[1:6], ["op", "text", "keys", "depth", "parent"])
+        self.assertEqual(list(params)[6:], ["target_label", "autostart"])
+        self.assertTrue(all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
+                            for n in ("target_label", "autostart")))
+        self.assertIs(params["autostart"].default, False)
 
     def test_recipe_dialog_module_is_removed(self):
         self.assertFalse((_env.ROOT / "gui" / "recipe.py").exists())
@@ -417,17 +426,16 @@ class BruteDialogTest(unittest.TestCase):
         dlg.filter.setFocus()
         done_worker = dlg.worker
         dlg.filter.setText("zzzq")
-        with mock.patch.object(dlg.output, "set_brute_results",
-                               wraps=dlg.output.set_brute_results) as spy:
-            QTest.keyClick(dlg.filter, Qt.Key_Return)
-            self.assertEqual(spy.call_count, 1, "Enter filtreyi beklemeden uygulamalı")
-            _env.pump(400)
-            self.assertEqual(spy.call_count, 1, "bekleyen gecikmeli filtre ikinci kez çizmemeli")
+        self.assertEqual(dlg.table.visible_count(), 1, "senaryo: filtre henüz uygulanmadı")
+        QTest.keyClick(dlg.filter, Qt.Key_Return)
+        self.assertEqual(dlg.table.visible_count(), 0, "Enter filtreyi beklemeden uygulamalı")
+        self.assertFalse(dlg._filter_timer.isActive(), "bekleyen gecikmeli filtre kalmamalı")
+        _env.pump(400)
         self.assertIs(dlg.worker, done_worker, "Enter aramayı yeniden başlatıp sonuçları silmemeli")
         self.assertIsNotNone(dlg._result)
-        self.assertIn("eşleşen sonuç yok", dlg.output.toPlainText())
+        self.assertIn("eşleşen sonuç yok", dlg.table.plain_text())
         # arama bir kez yapıldıktan sonra pencerenin başka yerinde Enter de yeniden başlatmamalı
-        for target in (dlg, dlg.log_view, dlg.output, dlg.start_btn.parentWidget()):
+        for target in (dlg, dlg.log_view, dlg.table.view, dlg.start_btn.parentWidget()):
             target.setFocus()
             QTest.keyClick(target, Qt.Key_Return)
             _env.pump(30)
@@ -442,8 +450,9 @@ class BruteDialogTest(unittest.TestCase):
         QTest.keyClick(dlg.filter, Qt.Key_Return)
         _env.pump(30)
         self.assertIsNone(dlg.worker, "filtre kutusundaki Enter aramayı başlatmamalı")
-        dlg.log_view.setFocus()
-        QTest.keyClick(dlg.log_view, Qt.Key_Return)
+        # (UX planı Aşama 8a: açılışta görünen sekme Sonuçlar tablosudur)
+        dlg.table.view.setFocus()
+        QTest.keyClick(dlg.table.view, Qt.Key_Return)
         _env.pump(60)
         self.assertIsNotNone(dlg.worker, "Başlat varsayılan buton: Enter ilk aramayı başlatır")
         self.assertTrue(dlg.worker.isRunning())
@@ -480,11 +489,11 @@ class BruteDialogTest(unittest.TestCase):
         return dlg
 
     def test_copy_button_copies_every_candidate_not_only_the_drawn_page(self):
+        # UX planı Aşama 8c: sonuçlar aday tablosundadır (sayfa yok); kopya TÜM adaylar, tam metin
         res, long = self._big_result()
         dlg = self._dialog_showing(res)
-        shown = dlg.output.toPlainText()
-        self.assertLess(len(self._candidates(shown)), 750, "senaryo: görünümde yalnız bir sayfa çizilmeli")
-        self.assertIn("sonrakiler ▸", shown)
+        self.assertEqual(dlg.table.visible_count(), 750)
+        self.assertEqual(dlg.tabs.tabText(0), "Sonuçlar (750)")
         text = self._copy(dlg)
         lines = self._candidates(text)
         self.assertEqual(len(lines), 750, "panoya TÜM adaylar gitmeli")
@@ -501,10 +510,12 @@ class BruteDialogTest(unittest.TestCase):
         self.assertIn(note, text)
         self.assertLess(text.index("DİĞER OKUNUR"), text.index(note))
         self.assertLess(text.index(note), text.index(" other 0"))
-        # hangi sayfa gösterilirse gösterilsin kopya aynıdır
-        link = next(pg for a, b, pg in dlg.output._pages if "sonrakiler" in shown[a:b] and pg[0] == "other")
-        dlg.output._show_page(*link)
-        self.assertEqual(self._copy(dlg), text)
+        # tablo sıralaması kopyanın sırasını değiştirir, kapsamını değiştirmez
+        from gui.candidates import COL_LEN
+        dlg.table.view.sortByColumn(COL_LEN, Qt.DescendingOrder)
+        resorted = self._copy(dlg)
+        self.assertEqual(sorted(self._candidates(resorted)), sorted(lines))
+        self.assertTrue(self._candidates(resorted)[0].endswith(long), "en uzun aday önde")
 
     def test_copy_button_applies_the_active_filter(self):
         res, long = self._big_result()
@@ -535,7 +546,8 @@ class BruteDialogTest(unittest.TestCase):
             dlg._start_run()                # yeni arama sürüyor: görünüm boşaltıldı
             _env.pump(60)
             self.assertTrue(dlg.worker.isRunning())
-            self.assertEqual(dlg.output.toPlainText(), "")
+            self.assertEqual(dlg.table.plain_text(), "")
+            self.assertEqual(dlg.table.total_count(), 0)
             self.assertEqual(self._copy(dlg), "", "silinen eski sonuçlar kopyalanmamalı")
             dlg.shutdown()
             self.assertTrue(dlg.worker.wait(10000))
@@ -550,40 +562,27 @@ class BruteDialogTest(unittest.TestCase):
         self.assertIn("first␀half", text)
         self.assertIn("candidate after the nul", text)
 
-    # -- KG-2: sonuçlar silinince (Başlat) eski adayın yerine tık akış penceresi açmaz
-    def test_click_after_the_search_restarts_opens_no_flow_window(self):
-        from PySide6.QtCore import QEvent, QPoint
-        from PySide6.QtGui import QMouseEvent, QTextCursor
+    # -- KG-2: sonuçlar silinince (Başlat) eski adayın yerine akış penceresi açılmaz
+    def test_flow_after_the_search_restarts_opens_no_flow_window(self):
+        from PySide6.QtTest import QTest
         from gui.flow import FlowDialog
-        from PySide6.QtWidgets import QApplication
         dlg = self._finished_dialog()
         dlg.show()
         _env.pump(50)
-        ro = dlg.output
-        text = ro.toPlainText()
-        a = next(a for a, b, _s in ro._clicks if text[a:b].startswith("["))     # adayın puanı
-        c0, c1 = QTextCursor(ro.document()), QTextCursor(ro.document())
-        c0.setPosition(a + 1)
-        c1.setPosition(a + 2)
-        r0, r1 = ro.cursorRect(c0), ro.cursorRect(c1)
-        pos = QPoint((r0.x() + r1.x()) // 2, r0.center().y())
-
-        def click():
-            vp = ro.viewport()
-            for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
-                QApplication.sendEvent(vp, QMouseEvent(kind, QPointF(pos), QPointF(vp.mapToGlobal(pos)),
-                                                       Qt.LeftButton, buttons, Qt.NoModifier))
-
-        click()
+        dlg.table.select_row(0)
+        dlg.table.flow_btn.click()
         flows = dlg.findChildren(FlowDialog)
-        self.assertEqual(len(flows), 1, "senaryo: sonuçlar dururken puana tık akış penceresini HEMEN açar")
+        self.assertEqual(len(flows), 1, "senaryo: seçili adayın akışı HEMEN açılır")
         self.assertTrue(flows[0].isVisible())
         flows[0].close()
         _env.pump(50)
-        dlg._start_run()                    # Başlat: görünüm boşaltılır, yeni arama başlar
-        click()
+        dlg._start_run()                    # Başlat: tablo boşaltılır, yeni arama başlar
+        self.assertFalse(dlg.table.flow_btn.isEnabled())
+        dlg.table.flow_btn.click()
+        dlg.table.view.setFocus()
+        QTest.keyClick(dlg.table.view, Qt.Key_Return)
         _env.pump(300)
-        self.assertFalse(flows[0].isVisible(), "silinen sonucun yerine tık akış penceresi açmamalı")
+        self.assertFalse(flows[0].isVisible(), "silinen sonucun yerine akış penceresi açılmamalı")
 
 
 # ------------------------------------------------------------ güncelleme denetimi
@@ -1078,7 +1077,9 @@ class PinboardTest(unittest.TestCase):
         p = self._panel()
         p.add_item("alpha")
         p.add_item("beta", "not")
-        self.assertEqual(self._disk(), [{"text": "alpha", "note": ""}, {"text": "beta", "note": "not"}])
+        # UX planı Aşama 9: kayıtta "anahtar adayı" işareti de durur (eski sürüm alanı yok sayar)
+        self.assertEqual(self._disk(), [{"text": "alpha", "note": "", "key": True},
+                                        {"text": "beta", "note": "not", "key": True}])
         q = self._panel()
         self.assertEqual(self._texts(q), ["alpha", "beta"])
         self.assertEqual(q.items[1].note.toPlainText(), "not")
@@ -1124,7 +1125,8 @@ class PinboardTest(unittest.TestCase):
         self.assertFalse(p.warn.isHidden())
         p.items[0].note.insertPlainText("!")
         p.flush()
-        self.assertEqual(self._disk(), [{"text": "z", "note": "!zn"}])
+        # "z" tek karakter ama eski kayıttan gelir: "key" alanı yoksa anahtar adayıdır
+        self.assertEqual(self._disk(), [{"text": "z", "note": "!zn", "key": True}])
         self.assertEqual([b.read_text(encoding="utf-8") for b in self._backups()], [raw],
                          "atlanan kaydın bulunduğu özgün dosya yedekte durmalı")
 

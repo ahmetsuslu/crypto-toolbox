@@ -557,7 +557,7 @@ def _short(t):
 #: Dördüncü öğe varsayılan olarak üretilsin mi? Kapalıyken adımlar eski üçlü biçimindedir
 #: (adımı üçlü açan tüketiciler bozulmasın). Çağrı başına: unified_brute(specs=…),
 #: Otomatik analizde p["specs"].
-STEP_SPECS = False
+STEP_SPECS = True
 
 _DEFAULTS = {}      # araç adı → params() varsayılanları + eski davranış değerleri
 

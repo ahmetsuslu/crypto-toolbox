@@ -321,8 +321,11 @@ class BruteContractTest(unittest.TestCase):
             self.assertIsInstance(sc, float)
             self.assertIsInstance(steps, list)
             for st in steps:
-                self.assertEqual(len(st), 3)
-                self.assertTrue(all(isinstance(x, str) for x in st))
+                # (algoritma, parametre, sonuç) + isteğe bağlı adım kaydı (STEP_SPECS)
+                self.assertIn(len(st), (3, 4))
+                self.assertTrue(all(isinstance(x, str) for x in st[:3]))
+                if len(st) == 4:
+                    self.assertEqual(set(st[3]), {"op", "values"})
         scores = [sc for sc, _ in res["other"]]
         self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertFalse(set(finals(res)) & set(finals(res, "other")), "aynı metin iki listede")
@@ -503,7 +506,7 @@ class BruteSpiralTest(unittest.TestCase):
     def test_step_params_reproduce_the_result_with_the_spiral_tool(self):
         enc = self.encode(CCW, 9)
         res = unified_brute(enc, [], depth=1, enabled=only("spiral"))
-        _name, params, out = next(st for _sc, st in res["ranked"] if st[-1][2] == self.PLAIN)[-1]
+        _name, params, out, *_spec = next(st for _sc, st in res["ranked"] if st[-1][2] == self.PLAIN)[-1]
         spin, cols = (part.split("=", 1)[1] for part in params.split(", "))
         again = SpiralOp().run(enc, {"direction": "Decode", "spin": spin, "cols": int(cols), "pad": ""})
         self.assertEqual(again, out)
@@ -512,7 +515,7 @@ class BruteSpiralTest(unittest.TestCase):
         enc = self.encode(CCW, 12)
         res = unified_brute(enc, [], depth=1, enabled=only("spiral"))
         steps = next(st for _sc, st in res["ranked"] if st[-1][2] == self.PLAIN)
-        name, params, _out = steps[-1]
+        name, params, _out, *_spec = steps[-1]
         self.assertEqual(name, "Spiral kodlama")     # araç ağacındaki ad; yön parametrede
         self.assertIn(CCW, params)
         self.assertIn("12", params)
@@ -854,7 +857,7 @@ class StepNamesTest(unittest.TestCase):
             enc = caesar_enc(PANGRAM + " – çay", k)
             plain = PANGRAM + " – çay"
             for res in (unified_brute(enc, [], depth=1, enabled=only("shifts")), magic(enc, 1)):
-                name, params, out = next(st for _sc, st in res["ranked"] if st[-1][2] == plain)[-1]
+                name, params, out, *_spec = next(st for _sc, st in res["ranked"] if st[-1][2] == plain)[-1]
                 with self.subTest(k=k):
                     self.assertEqual((name, params), ("Caesar / ROT-N", f"kaydırma={k}"))
                     self.assertEqual(tool.run(enc, {"direction": "Decode", "shift": k}), out)
@@ -869,14 +872,14 @@ class StepNamesTest(unittest.TestCase):
         enc = base64.urlsafe_b64encode(plain.encode()).decode()
         self.assertTrue("-" in enc or "_" in enc)
         res = unified_brute(enc, [], depth=1, enabled=only("encoding"))
-        name, params, out = next(st for _sc, st in res["ranked"] if st[-1][2] == plain)[-1]
+        name, params, out, *_spec = next(st for _sc, st in res["ranked"] if st[-1][2] == plain)[-1]
         self.assertEqual(name, "Base64")
         self.assertIn("URL", params)
         self.assertEqual(self.reg.get("Base64").run(enc, {"direction": "Decode", "urlsafe": True}), out)
 
         enc = base64.b85encode(PANGRAM.encode()).decode()
         res = unified_brute(enc, [], depth=1, enabled=only("encoding"))
-        name, params, out = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
+        name, params, out, *_spec = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
         self.assertEqual(name, "ASCII85 / Base85")
         self.assertIn("Base85 (b85)", params)
         self.assertEqual(self.reg.get(name).run(enc, {"direction": "Decode", "variant": "Base85 (b85)"}), out)

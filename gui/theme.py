@@ -99,8 +99,57 @@ def notifier() -> _Notifier:
     return _notifier
 
 
+#: Tema kipleri (Görünüm > Tema): sistemi izle / açık / koyu
+MODES = ("system", "light", "dark")
+
+_mode = "system"
+
+
+def get_mode() -> str:
+    """Seçili tema kipi: 'system' | 'light' | 'dark'."""
+    return _mode
+
+
+def set_mode(mode: str) -> None:
+    """Tema kipini uygular ve ``notifier().changed`` yayar (tek kez).
+
+    'light' / 'dark' renk düzenini zorlar: Qt 6.8+ ``styleHints().setColorScheme`` ile tüm
+    pencere (palet dahil) o düzene geçer; bu işlev yoksa ya da platform yok sayarsa (ör.
+    offscreen) yalnız rol tablosu zorlanır (``is_dark()`` o kipi döndürür). 'system' zorlamayı
+    kaldırır ve sistemin renk düzenine döner."""
+    global _mode
+    if mode not in MODES:
+        raise ValueError(f"bilinmeyen tema kipi: {mode!r}")
+    n = notifier()
+    fired = []
+
+    def _count():
+        fired.append(1)
+
+    n.changed.connect(_count)
+    try:
+        _mode = mode
+        app = QGuiApplication.instance()
+        hints = app.styleHints() if app is not None else None
+        if hints is not None:
+            if mode == "system":
+                if hasattr(hints, "unsetColorScheme"):
+                    hints.unsetColorScheme()
+                elif hasattr(hints, "setColorScheme"):
+                    hints.setColorScheme(Qt.ColorScheme.Unknown)
+            elif hasattr(hints, "setColorScheme"):
+                hints.setColorScheme(Qt.ColorScheme.Dark if mode == "dark" else Qt.ColorScheme.Light)
+    finally:
+        n.changed.disconnect(_count)
+    if not fired:           # platform renk düzeni değişimini bildirmediyse (ya da değişmediyse)
+        n.changed.emit()
+
+
 def is_dark() -> bool:
-    """Etkin renk düzeni koyu mu? Sistem bildirmiyorsa (ör. offscreen) palet zeminine bakılır."""
+    """Etkin renk düzeni koyu mu? Kip zorlanmışsa (``set_mode``) o kip; değilse sistemin
+    bildirdiği düzen; sistem bildirmiyorsa (ör. offscreen) palet zeminine bakılır."""
+    if _mode != "system":
+        return _mode == "dark"
     app = QGuiApplication.instance()
     if app is None:
         return False

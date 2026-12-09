@@ -2,24 +2,30 @@
 ve panodaki her nesneyi anahtar olarak kullanarak geçirir; sonucu ayrı bir
 pencerede tüm detaylarıyla gösterir.
 
-Pencerede CANLI DÖKÜM vardır: hangi algoritma uygulandı, ne elde edildi — satır
-satır akar. Yavaşlatma ekranda (zamanlayıcıyla) yapılır; hesaplama hızını ve
-arama bütçesini etkilemez.
+Pencerede iki sekme vardır: "Sonuçlar (N)" sıralanabilir, süzülebilir aday tablosudur
+(gui.candidates.CandidateTable); "Canlı döküm" hangi algoritmanın uygulandığını ve ne elde
+edildiğini satır satır akıtır. Yavaşlatma ekranda (zamanlayıcıyla) yapılır; hesaplama hızını ve
+arama bütçesini etkilemez. Arama bitince/durdurulunca Sonuçlar sekmesine geçilir.
+
+Denenecek algoritma aileleri QSettings ``brute/families`` (JSON) anahtarında kalıcıdır.
 """
 from __future__ import annotations
 
 import atexit
+import json
 import time as _time
 
 from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QProgressBar, QPushButton,
-    QApplication, QSplitter, QPlainTextEdit, QGroupBox, QLineEdit, QCheckBox, QMessageBox,
+    QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+    QProgressBar, QTabWidget, QToolButton, QWidget,
 )
 
-from .rich_output import RichOutput
+from .candidates import CandidateTable, cell_text
 from .flow import FlowDialog
+from .settings import settings
+from .tool_window import ROLE_START, ToolWindow
 
 # Çalışan aramalar. İş parçacığı pencerenin ÇOCUĞU DEĞİLDİR: pencere kapansa/silinse
 # bile bitene kadar burada yaşatılır (çalışan QThread yok edilirse Qt tüm süreci öldürür).
@@ -38,8 +44,11 @@ def _wait_workers():
 
 atexit.register(_wait_workers)
 
-# Son kullanılan aile seçimi: oturum içinde açılan sonraki pencere aynı seçimle gelir.
-_last_families = {}
+#: Aile seçiminin saklandığı QSettings anahtarı (JSON: {"encoding": true, …})
+FAMILIES_KEY = "brute/families"
+
+#: Sekmeler
+TAB_RESULTS, TAB_LOG = 0, 1
 
 # Aramanın bitiş nedeni → (döküm satırının başı, durum satırının sonu)
 _STOP_TEXT = {
@@ -62,6 +71,33 @@ def _stop_reason(res, interrupted):
     if not res.get("truncated"):
         return "done"
     return "user" if interrupted else "nodes"
+
+
+def load_families() -> dict:
+    """Kayıtlı aile seçimi ({aile: bool}); kayıt yoksa ya da bozuksa boş sözlük (hepsi açık)."""
+    try:
+        raw = settings().value(FAMILIES_KEY, "")
+    except Exception:
+        return {}
+    if isinstance(raw, (list, tuple)):      # INI virgüllü metni liste okuyabilir
+        raw = ", ".join(str(x) for x in raw)
+    try:
+        data = json.loads(str(raw or "") or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): bool(v) for k, v in data.items() if isinstance(v, bool)}
+
+
+def save_families(enabled: dict):
+    """Aile seçimini kalıcı kaydeder (eski sürümler bu anahtarı yok sayar)."""
+    try:
+        s = settings()
+        s.setValue(FAMILIES_KEY, json.dumps({k: bool(v) for k, v in enabled.items()}))
+        s.sync()
+    except Exception:
+        pass
 
 
 class BruteWorker(QThread):
@@ -102,99 +138,135 @@ class BruteWorker(QThread):
         self.done.emit(res)
 
 
-class BruteForceDialog(QDialog):
-    def __init__(self, op, text, keys, depth=4, parent=None):
+def _toggle(text):
+    """Daraltılabilir bölüm başlığı (ok + metin)."""
+    b = QToolButton()
+    b.setCheckable(True)
+    b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    b.setArrowType(Qt.RightArrow)
+    b.setAutoRaise(True)
+    b.setText(text)
+    return b
+
+
+class BruteForceDialog(ToolWindow):
+    #: Seçili adayın nihai sonucunu girdiye gönder
+    send_to_input = Signal(str)
+    #: Pano'ya ekle: (metin, not = zincir adı)
+    pin_requested = Signal(str, str)
+    #: Adayı reçete olarak aç: (adımlar, girdi)
+    open_as_recipe = Signal(list, str)
+
+    def __init__(self, op, text, keys, depth=4, parent=None, *, target_label="", autostart=False):
         # `op` kullanılmaz (arama doğrudan unified_brute ile yapılır); çağıranın
         # (op, text, keys, depth, parent) biçimi bozulmasın diye imzada durur.
-        super().__init__(parent)
-        self.setWindowTitle("Tam Brute-Force")
+        super().__init__("brute", "Tam Brute-Force", parent)
         self.resize(1060, 820)
         self._text, self._keys, self._depth = text, keys, depth
         self.worker = None
         self._stopping = False    # Durdur'a basıldı, arama henüz dönmedi
         self._flow = None         # tek akış penceresi (yeniden kullanılır)
         self._closing = False     # X / "Kapat" ile açık kapatma sürüyor (Esc sorusu sorulmaz)
+        v = self.body
 
-        v = QVBoxLayout(self)
-
-        # Denenecek algoritma aileleri — seçilebilir
+        # ---- üst satır: hedef + daraltılabilir bölümler
+        top = QHBoxLayout()
+        what = f"«{target_label}» çıktısı" if target_label else "kaynak metin"
+        self.target = QLabel(f"Hedef: {what} ({len(text or '')} kr)")
+        self.target.setToolTip(cell_text(text or ""))
+        top.addWidget(self.target)
+        top.addStretch(1)
         from core.ops.analysis import BRUTE_FAMILIES
-        selbox = QGroupBox("Denenecek algoritmalar")
-        sg = QGridLayout(selbox)
+        self.fam_toggle = _toggle("")
+        self.fam_toggle.setToolTip("Denenecek algoritma aileleri (seçim kalıcıdır; arama sürerken kilitli)")
+        top.addWidget(self.fam_toggle)
+        real_keys = [k for k in (keys or []) if k and str(k).strip()]
+        self.keys_toggle = _toggle(f"Anahtar adayları ({len(real_keys)})")
+        self.keys_toggle.setToolTip("Aramada denenen anahtarlar (Pano + genel anahtar); boş anahtar sayılmaz")
+        top.addWidget(self.keys_toggle)
+        v.addLayout(top)
+
+        self.fam_box = QWidget()
+        sg = QGridLayout(self.fam_box)
+        sg.setContentsMargins(18, 0, 0, 0)
+        saved = load_families()
         self._fam_checks = {}
         for i, (fkey, label) in enumerate(BRUTE_FAMILIES):
             cb = QCheckBox(label)
-            cb.setChecked(_last_families.get(fkey, True))
+            cb.setChecked(saved.get(fkey, True))
+            cb.toggled.connect(self._families_changed)
             self._fam_checks[fkey] = cb
             sg.addWidget(cb, i // 2, i % 2)
-        v.addWidget(selbox)
+        v.addWidget(self.fam_box)
 
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.Monospace)
+        self.keys_view = QPlainTextEdit()
+        self.keys_view.setReadOnly(True)
+        self.keys_view.setFont(mono)
+        self.keys_view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.keys_view.setPlainText("\n".join(str(k).replace("\n", "⏎") for k in real_keys)
+                                    or "(anahtar adayı yok — yalnız anahtarsız çözücüler denenir)")
+        self.keys_view.setMaximumHeight(self.keys_view.fontMetrics().lineSpacing() * 6 + 12)
+        v.addWidget(self.keys_view)
+
+        self.fam_toggle.toggled.connect(lambda on: self._show_section(self.fam_toggle, self.fam_box, on))
+        self.keys_toggle.toggled.connect(lambda on: self._show_section(self.keys_toggle, self.keys_view, on))
+        # Başlat beklenirken seçim yapılacağı için aileler açık; kendiliğinden başlayınca kapalı
+        self.fam_toggle.setChecked(not autostart)
+        self._show_section(self.fam_toggle, self.fam_box, not autostart)
+        self._show_section(self.keys_toggle, self.keys_view, False)
+        self._update_family_title()
+
+        # ---- durum satırı
+        srow = QHBoxLayout()
         self.status = QLabel("Hazır — denenecek algoritmaları seçip ▶ Başlat'a basın.")
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1)
         self.bar.setValue(0)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedWidth(200)
+        srow.addWidget(self.status, 1)
+        srow.addWidget(self.bar)
+        v.addLayout(srow)
 
-        split = QSplitter(Qt.Vertical)
-        mono = QFont("Consolas"); mono.setStyleHint(QFont.Monospace)
-
-        logbox = QGroupBox("Canlı döküm")
-        lv = QVBoxLayout(logbox)
+        # ---- sekmeler: Sonuçlar | Canlı döküm
+        self.tabs = QTabWidget()
+        self.table = CandidateTable()
+        self.table.flow_requested.connect(self._open_flow)
+        self.table.send_to_input.connect(self.send_to_input)
+        self.table.pin_requested.connect(self.pin_requested)
+        self.table.open_as_recipe.connect(self.open_as_recipe)
+        self.table.count_changed.connect(self._update_results_title)
+        self.table.sync_actions(self)       # eylem düğmeleri bu pencerenin sinyallerine bakar
+        self.tabs.addTab(self.table, "Sonuçlar (0)")
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setFont(mono)
         self.log_view.setMaximumBlockCount(8000)
-        lv.addWidget(self.log_view)
+        self.tabs.addTab(self.log_view, "Canlı döküm")
+        v.addWidget(self.tabs, 1)
+        # Eski adlar: sonuç görünümü ve filtre kutusu artık aday tablosunundur
+        self.output = self.table
+        self.filter = self.table.filter_edit
+        self._filter_timer = self.table._filter_timer
 
-        resbox = QGroupBox("Sonuçlar")
-        rv = QVBoxLayout(resbox)
-        self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Sonuçlarda ara (ör. btc, seed, last) — binlerce aday içinde bul…")
-        # Her tuşta tüm listeyi yeniden çizme: yazma durunca (250 ms) bir kez uygula
-        self._filter_timer = QTimer(self)
-        self._filter_timer.setSingleShot(True)
-        self._filter_timer.setInterval(250)
-        self._filter_timer.timeout.connect(self._apply_filter)
-        self.filter.textChanged.connect(lambda _t: self._filter_timer.start())
-        rv.addWidget(self.filter)
-        self.output = RichOutput()
-        self.output.flow_requested.connect(self._open_flow)
-        rv.addWidget(self.output)
-
-        split.addWidget(logbox)
-        split.addWidget(resbox)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-
-        btns = QHBoxLayout()
-        self.start_btn = QPushButton("▶ Başlat / Yeniden çalıştır")
-        self.stop_btn = QPushButton("⏹ Durdur")
+        # ---- alt satır
+        self.start_btn = self.add_button("▶ Başlat / Yeniden çalıştır", self._start_run, ROLE_START)
+        self.stop_btn = self.add_button("⏹ Durdur", self._stop, ROLE_START,
+                                        tip="Aramayı durdurur; o ana kadar bulunanlar gösterilir")
         self.stop_btn.setEnabled(False)
-        self.stop_btn.setToolTip("Aramayı durdurur; o ana kadar bulunanlar gösterilir")
-        self.copy_btn = QPushButton("Sonuçları kopyala")
-        self.copy_btn.setToolTip("Yalnız görünen sayfayı değil, (filtreyle eşleşen) TÜM adayları panoya kopyalar")
-        self.close_btn = QPushButton("Kapat")
-        self.start_btn.clicked.connect(self._start_run)
-        self.stop_btn.clicked.connect(self._stop)
-        self.copy_btn.clicked.connect(self._copy_results)
-        self.close_btn.clicked.connect(self.close)
+        self.copy_btn = self.add_button(
+            "Sonuçları kopyala", self._copy_results,
+            tip="Filtreyle eşleşen TÜM adayları (metinleri kısaltılmadan) sistem panosuna kopyalar")
+        self.close_btn = self.add_button("Kapat", self.close)
         # Enter yalnız ilk aramayı başlatır: arama başladıktan sonra hiçbir buton varsayılan
         # değildir (yanlışlıkla Enter, dakikalar süren aramanın sonuçlarını silmesin).
-        for b in (self.start_btn, self.stop_btn, self.copy_btn, self.close_btn):
-            b.setAutoDefault(False)
+        self.disable_auto_default()
         self.start_btn.setDefault(True)
-        btns.addWidget(self.start_btn)
-        btns.addWidget(self.stop_btn)
-        btns.addStretch()
-        btns.addWidget(self.copy_btn)
-        btns.addWidget(self.close_btn)
 
-        v.addWidget(self.status)
-        v.addWidget(self.bar)
-        v.addWidget(split, 1)
-        v.addLayout(btns)
-
-        # Döküm kuyruğu + zamanlayıcılar (Başlat'ta çalışır). Arama kendiliğinden BAŞLAMAZ:
-        # aile kutuları yalnız başlangıçta okunduğu için önce seçim yapılır, sonra Başlat.
+        # Döküm kuyruğu + zamanlayıcılar (Başlat'ta çalışır)
         self._logq = []
         self._result = None
         self._t0 = _time.monotonic()
@@ -205,9 +277,39 @@ class BruteForceDialog(QDialog):
         self._clock.setInterval(500)
         self._clock.timeout.connect(self._tick)
 
+        if autostart:
+            # son (kalıcı) aile seçimiyle kendiliğinden başlar
+            self._start_run()
+
+    # ------------------------------------------------------------ bölümler
+    @staticmethod
+    def _show_section(toggle, widget, on):
+        toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        widget.setVisible(bool(on))
+
+    def _update_family_title(self):
+        n = sum(cb.isChecked() for cb in self._fam_checks.values())
+        self.fam_toggle.setText(f"Algoritmalar {n}/{len(self._fam_checks)}")
+
+    def _families_changed(self, *_a):
+        self._update_family_title()
+        save_families(self._enabled_families())
+
+    def _enabled_families(self):
+        return {k: cb.isChecked() for k, cb in self._fam_checks.items()}
+
     def _set_families_enabled(self, on):
         for cb in self._fam_checks.values():
             cb.setEnabled(on)
+
+    def _update_results_title(self, visible, total):
+        title = f"Sonuçlar ({total})" if visible == total else f"Sonuçlar ({visible}/{total})"
+        self.tabs.setTabText(TAB_RESULTS, title)
+
+    # ------------------------------------------------------------ arama
+    def has_activity(self) -> bool:
+        """Arama sürüyor ya da gösterilen sonuç var mı (kapatınca kaybolacak bir şey)."""
+        return self._has_work()
 
     def _release_worker(self):
         """Aramayı bırakır: sinyallerini keser ve durmasını ister; BEKLEMEZ (arayüz donmaz).
@@ -252,13 +354,14 @@ class BruteForceDialog(QDialog):
 
     def _start_run(self):
         self._release_worker()   # önceki arama sürüyorsa beklemeden bırak (sonucu yok sayılır)
-        enabled = {k: cb.isChecked() for k, cb in self._fam_checks.items()}
-        _last_families.update(enabled)
+        enabled = self._enabled_families()
+        save_families(enabled)
         self._logq = []
         self._result = None
         self._stopping = False
         self.log_view.clear()
-        self.output.clear()
+        self.table.set_result(None)
+        self.tabs.setCurrentIndex(TAB_LOG)
         self._t0 = _time.monotonic()
         self.bar.setRange(0, 0)
         self.start_btn.setDefault(False)
@@ -266,6 +369,7 @@ class BruteForceDialog(QDialog):
         self.stop_btn.setEnabled(True)
         self._set_families_enabled(False)    # seçim yalnız başlangıçta okunur; arama sürerken etkisiz
         self.status.setText("Çalışıyor — canlı döküm akıyor…")
+        self.status.setToolTip("")
         self.worker = BruteWorker(self._text, self._keys, self._depth, enabled)
         _LIVE.add(self.worker)
         self.worker.log.connect(self._logq.append)
@@ -275,6 +379,16 @@ class BruteForceDialog(QDialog):
         self.worker.start()
         self._flush.start()
         self._clock.start()
+
+    def _summary(self, r, interrupted):
+        """Bitiş özeti: aday sayıları, anahtar havuzu, safha, taranan düğüm, bitiş nedeni."""
+        n_other = len(r.get("other") or [])
+        nodes = r.get("nodes")
+        return (f"Bitti · {len(r.get('ranked', []))} olası çözüm"
+                + (f" · {n_other} diğer okunur çıktı" if n_other else "")
+                + f" · anahtar havuzu {len(r.get('keys', []))} · {r.get('depth', '-')} safha"
+                + (f" · {nodes} düğüm tarandı" if isinstance(nodes, int) else "")
+                + " · " + _STOP_TEXT[_stop_reason(r, interrupted)][1])
 
     def _drain(self):
         if self._result is not None:
@@ -291,15 +405,13 @@ class BruteForceDialog(QDialog):
             self.start_btn.setEnabled(True)
             self._set_families_enabled(True)
             r = self._result
-            self.output.set_brute_results(r, self.filter.text())
+            self.table.set_result(r, self._text)
+            self.table.apply_filter_now()
+            self.tabs.setCurrentIndex(TAB_RESULTS)
             self.bar.setRange(0, 1)
             self.bar.setValue(1)   # animasyon dursun, tamamlandı
-            n_other = len(r.get("other") or [])
-            self.status.setText(
-                f"Bitti · {len(r.get('ranked', []))} olası çözüm"
-                + (f" · {n_other} diğer okunur çıktı" if n_other else "")
-                + f" · anahtar havuzu {len(r.get('keys', []))} · "
-                f"{r.get('depth', '-')} safha · " + _STOP_TEXT[_stop_reason(r, interrupted)][1])
+            self.status.setText(self._summary(r, interrupted))
+            self.status.setToolTip("\n".join(str(ln) for ln in r.get("profile", [])))
         elif self._logq:
             # küçük birikimde yavaş (okunur), büyük birikimde hızlanarak yetiş
             n = 1 if len(self._logq) < 120 else max(2, len(self._logq) // 60)
@@ -325,13 +437,13 @@ class BruteForceDialog(QDialog):
             self.stop_btn.setEnabled(False)
 
     def _apply_filter(self):
-        if self._result is not None and not self._flush.isActive():
-            self.output.set_brute_results(self._result, self.filter.text())
+        """Bekleyen (gecikmeli) filtreyi hemen uygular."""
+        self.table.apply_filter_now()
 
     def _copy_results(self):
-        # Görünüm adayları sayfa sayfa çizer; panoya (etkin filtreyle eşleşen) TÜM adaylar gider.
+        # Panoya (etkin filtreyle eşleşen) TÜM adaylar gider, metinleri kısaltılmadan.
         # Pano metninde NUL metnin sonu sayılır (ardındaki adaylar yapıştırılmaz) → görünür simge.
-        QApplication.clipboard().setText(self.output.brute_plain_text().replace("\x00", "␀"))
+        QApplication.clipboard().setText(self.table.plain_text().replace("\x00", "␀"))
 
     def _open_flow(self, steps, input_text):
         # Tek akış penceresi yeniden kullanılır (kapatılınca yalnız gizlenir): pencereler birikmez
@@ -343,6 +455,10 @@ class BruteForceDialog(QDialog):
             dlg = None
         if dlg is None:
             dlg = self._flow = FlowDialog(steps, input_text, self)
+            dlg.send_to_input.connect(self.send_to_input)
+            dlg.pin_requested.connect(self.pin_requested)
+            dlg.open_as_recipe.connect(self.open_as_recipe)
+            dlg.sync_actions(self)
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -357,7 +473,6 @@ class BruteForceDialog(QDialog):
     def keyPressEvent(self, e):
         # Filtre kutusunda Enter bir butonu tetiklemesin: filtreyi beklemeden uygular
         if e.key() in (Qt.Key_Return, Qt.Key_Enter) and self.focusWidget() is self.filter:
-            self._filter_timer.stop()
             self._apply_filter()
             return
         super().keyPressEvent(e)
@@ -369,15 +484,14 @@ class BruteForceDialog(QDialog):
         return running or self._result is not None
 
     def reject(self):
-        """Esc: önce filtreyi temizler; tarama sürüyor ya da sonuç varsa kapatmadan önce sorar.
+        """Esc: önce süzgeçleri (metin, asgari puan, tür) temizler; tarama sürüyor ya da sonuç varsa kapatmadan önce sorar.
 
         X ve "Kapat" (açık eylem) sormadan kapatır: QDialog.closeEvent de buraya gelir.
         """
         if not self._closing:
-            if self.filter.text():
-                self.filter.clear()
-                self._filter_timer.stop()
-                self._apply_filter()
+            if self.table.has_filter():
+                # metin, asgari puan ve tür süzgeçlerinin üçü de temizlenir
+                self.table.clear_filters()
                 return
             if self._has_work():
                 running = self._result is None

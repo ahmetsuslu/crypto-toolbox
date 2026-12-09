@@ -360,12 +360,11 @@ class NoHardCodedColorsTest(unittest.TestCase):
         for name in self.FILES:
             src = (_env.ROOT / "gui" / name).read_text(encoding="utf-8")
             if name == "spiral_view.py":
-                # İSTİSNA (veri rengi): spiral sırası gradyanının dolu hücre yazısı ve lejant örnekleri;
-                # zemin ve yazı birlikte verildiği için her temada okunur. Lejant UX planı Aşama 10'da yenilenir.
+                # İSTİSNA (veri rengi): dolu hücre yazısı; zemini spiral sırası gradyanıdır ve
+                # yazı/zemin birlikte verildiği için her temada okunur.
                 start = src.index("_CELL_TEXT = ")
-                end = src.index("(hücre ipucunda sıra no)", start)
-                self.assertEqual(sorted(set(self.HEX.findall(src[start:end]))),
-                                 ["#111", "#111111", "#2471a3", "#c0392b", "#ecf0f1", "#fff"])
+                end = src.index("\n", start)
+                self.assertEqual(self.HEX.findall(src[start:end]), ["#111111"])
                 src = src[:start] + src[end:]
             with self.subTest(file=name):
                 self.assertEqual(self.HEX.findall(src), [], "renk gui.theme rolünden okunmalı")
@@ -542,8 +541,8 @@ class PinboardClearTest(unittest.TestCase):
         self.assertEqual(json.loads(self.store.read_text(encoding="utf-8")), [])
         self.assertEqual(self._baks(), ["pinboard.json.bak"])
         old = json.loads((self.store.parent / "pinboard.json.bak").read_text(encoding="utf-8"))
-        self.assertEqual(old, [{"text": "LEMON", "note": "anahtar adayı"},
-                               {"text": "attack at dawn", "note": "bekleyen not"}])
+        self.assertEqual(old, [{"text": "LEMON", "note": "anahtar adayı", "key": True},
+                               {"text": "attack at dawn", "note": "bekleyen not", "key": True}])
 
     def test_existing_different_backup_is_kept(self):
         other = self.store.parent / "pinboard.json.bak"
