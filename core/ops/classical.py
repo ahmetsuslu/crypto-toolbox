@@ -729,44 +729,159 @@ class HillOp(Operation):
         return "".join(out)
 
 
+#: Straddling tablosunda "kullanılmayan hücre" işaretleri (çözümde hiç üretilmez)
+_SCB_HOLES = ".-_—·/"
+#: Kompakt anahtarda yerini koruyan yer tutucular (eski 28 hücrelik düzenin iki ek hücresi)
+_SCB_FILLERS = "./"
+
+
+def _scb_board_cells(text):
+    """Tablo metnini satırlara böler: her satır 10 hücre. Satır başında isteğe bağlı "4:" ya da
+    '"4" :' öneki o satırın kaçış rakamını verir; rakam olmayan etiket ("üst:") atılır. Hücreler
+    bitişik ("F.UB.CDORA") ya da boşlukla ayrılmış ("F — U B — C D O R A") yazılabilir. Yalnız
+    0–9 başlığından oluşan satır ("sütun: 0 1 2 … 9") atlanır.
+    Dönüş: [(önek|None, [10 hücre]), ...]."""
+    rows = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        pref = None
+        m = re.match(r"""^["']?([^\s:="']+)["']?\s*[:=]\s*(.*)$""", line)
+        if m:
+            label, line = m.group(1), m.group(2).strip()
+            if label.isdigit() and len(label) == 1:
+                pref = label
+        parts = line.split()
+        if [c for c in line if not c.isspace()] == list("0123456789"):
+            continue                                   # sütun başlığı
+
+        cells = parts if len(parts) == 10 and all(len(c) == 1 for c in parts) else list(line.replace(" ", ""))
+        if len(cells) != 10:
+            raise ValueError(f"Tablo {n}. satır 10 hücre olmalı, {len(cells)} hücre var: {raw.strip()!r}")
+        rows.append((pref, [c.upper() for c in cells]))
+    return rows
+
+
 class StraddlingCheckerboardOp(Operation):
     name = "Straddling checkerboard"
     category = "Klasik"
-    description = ("Fraksiyonlama: harfler 1 veya 2 rakamlık kodlara çevrilir. "
-                   "İki 'boş sütun' rakamı, iki ek satırı ön-ekler.")
+    description = ("Fraksiyonlama: harfler 1 veya 2 rakamlık kodlara çevrilir. Üst satırdaki boş "
+                   "sütunların rakamları kaçıştır: sonraki rakamla birlikte o rakamın satırından "
+                   "harf okunur. Tablo ya 'Tablo' alanına satır satır yazılır ya da anahtar + iki "
+                   "boş sütunla kurulur (anahtardaki '.' ve '/' yerini korur).")
 
     def params(self):
-        return [DIR,
-                Param("key", "Anahtar (harf düzeni)", "text", default=""),
-                Param("blank1", "1. boş sütun (0-9)", "int", default=2, minimum=0, maximum=9),
-                Param("blank2", "2. boş sütun (0-9)", "int", default=6, minimum=0, maximum=9)]
+        no_board = lambda v: not str(v.get("board") or "").strip()  # noqa: E731
+        key = Param("key", "Anahtar (harf düzeni)", "text", default="",
+                    help="Tablo hücreleri sırayla: üst satırın 8 dolu sütunu, sonra 1. ve 2. boş "
+                         "sütun rakamının satırları (10'ar hücre). Eksik harfler alfabe sırasıyla "
+                         "eklenir. '.' ve '/' yazıldığı yerde kalır (ör. "
+                         "'FUBCDORA.LETHINGKYMVPS/JQZXW', boş sütunlar 1 ve 4).")
+        b1 = Param("blank1", "1. boş sütun (0-9)", "int", default=2, minimum=0, maximum=9)
+        b2 = Param("blank2", "2. boş sütun (0-9)", "int", default=6, minimum=0, maximum=9)
+        board = Param("board", "Tablo (satır satır; doluysa anahtar ve boş sütunlar kullanılmaz)",
+                      "multiline", default="",
+                      help="İlk satır üst satırın 10 sütunu (0-9); boş sütunlar '.', '-' ya da '—' "
+                           "ile gösterilir ve kaçış rakamlarıdır. Sonraki her satır bir kaçış "
+                           "rakamının 10 hücresidir; '4: MVPS/JQZXW' gibi önekle rakamı belirtilir, "
+                           "öneksiz satırlar boş sütunlara küçükten büyüğe eşlenir. '.', '/', '-', "
+                           "'_', '—', '·' hücreleri kullanılmaz (çözümde çıkmaz).")
+        for prm in (key, b1, b2):
+            prm.active_if = no_board
+        return [DIR, key, b1, b2, board]
+
+    # ------------------------------------------------------------------ tablo kurulumu
+    @staticmethod
+    def _cells(key):
+        """Kompakt anahtar → 28 hücre: harfler (tekrar atılır), '.' ve '/' yazıldığı sırada; sonra
+        eksik harfler alfabe sırasıyla, en sonda yazılmamış '.' / '/'. Anahtarda '.' ya da '/'
+        yoksa eski düzenle (``_square`` + './') birebir aynıdır."""
+        cells = []
+        for ch in (key or "").upper():
+            if (ch in AZ or ch in _SCB_FILLERS) and ch not in cells:
+                cells.append(ch)
+        letters_tail = [ch for ch in AZ if ch not in cells]
+        if not any(ch in _SCB_FILLERS for ch in cells):
+            # eski düzen: harfler + kalan alfabe + './'
+            return cells + letters_tail + list(_SCB_FILLERS)
+        # Yer tutucu yazılmışsa: yazılan sıra korunur; kalan harfler ve yer tutucular sona
+        return cells + letters_tail + [f for f in _SCB_FILLERS if f not in cells]
 
     def _board(self, key, b1, b2):
         if b1 == b2:
             raise ValueError("Boş sütunlar farklı olmalı (1. ve 2. boş sütun aynı)")
-        chars = _square(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") + [".", "/"]  # 28 hücre
-        top_cols = [c for c in range(10) if c not in (b1, b2)]           # 8 sütun
+        chars = self._cells(key)                                          # 28 hücre
+        # Anahtara AÇIKÇA yazılan '.' / '/' kullanılmayan hücredir (ne kodlanır ne çözülür);
+        # yazılmamışsa eski düzendeki gibi tablonun son iki sembolüdür.
+        holes = {ch for ch in (key or "") if ch in _SCB_FILLERS}
+        codes = [str(c) for c in range(10) if c not in (b1, b2)]        # üst satır: 8 sütun
+        codes += [f"{pref}{c}" for pref in (b1, b2) for c in range(10)]
         enc, dec = {}, {}
-        i = 0
-        for c in top_cols:
-            enc[chars[i]] = str(c); dec[str(c)] = chars[i]; i += 1
-        for pref in (b1, b2):
-            for c in range(10):
-                code = f"{pref}{c}"
-                enc[chars[i]] = code; dec[code] = chars[i]; i += 1
-        return enc, dec
+        for sym, code in zip(chars, codes):
+            if sym not in holes:
+                enc[sym] = code
+                dec[code] = sym
+        return enc, dec, {str(b1), str(b2)}
 
+    def _board_from_table(self, text):
+        """'Tablo' alanından (enc, dec, kaçış rakamları). Kullanılmayan hücreler (_SCB_HOLES) ne
+        kodlanır ne çözülür."""
+        rows = _scb_board_cells(text)
+        if not rows:
+            raise ValueError("Tablo boş")
+        top_pref, top = rows[0]
+        if top_pref is not None:
+            raise ValueError("Tablonun ilk satırı üst satırdır; önek almaz")
+        escapes = [str(c) for c in range(10) if top[c] in _SCB_HOLES]
+        if not escapes:
+            raise ValueError("Üst satırda boş (kaçış) sütun yok: boş sütunları '.', '-' ya da '—' ile gösterin")
+        extra = rows[1:]
+        if len(extra) != len(escapes):
+            raise ValueError(f"Üst satırda {len(escapes)} boş sütun ({', '.join(escapes)}) var; "
+                             f"her biri için bir satır gerekir, {len(extra)} satır verildi")
+        free = [e for e in escapes if e not in {p for p, _ in extra if p is not None}]
+        assigned = {}
+        for pref, cells in extra:
+            if pref is None:
+                pref = free.pop(0)
+            elif pref not in escapes:
+                raise ValueError(f"'{pref}:' satırı: {pref} üst satırda boş sütun değil "
+                                 f"(kaçış rakamları: {', '.join(escapes)})")
+            if pref in assigned:
+                raise ValueError(f"{pref} kaçış rakamı için iki satır verildi")
+            assigned[pref] = cells
+        enc, dec = {}, {}
+
+        def put(sym, code):
+            if sym in _SCB_HOLES:
+                return
+            if sym in enc:
+                raise ValueError(f"'{sym}' tabloda iki kez var ({enc[sym]} ve {code})")
+            enc[sym] = code
+            dec[code] = sym
+
+        for c in range(10):
+            put(top[c], str(c))
+        for pref in escapes:
+            for c, sym in enumerate(assigned[pref]):
+                put(sym, f"{pref}{c}")
+        return enc, dec, set(escapes)
+
+    # ------------------------------------------------------------------ çalıştırma
     def run(self, data, p):
-        b1, b2 = p["blank1"], p["blank2"]
-        enc, dec = self._board(p["key"], b1, b2)
+        board = str(p.get("board") or "").strip()
+        if board:
+            enc, dec, escapes = self._board_from_table(board)
+        else:
+            enc, dec, escapes = self._board(p["key"], p["blank1"], p["blank2"])
         if p["direction"] == "Encode":
             return "".join(enc.get(ch, "") for ch in data.upper())
         digits = "".join(c for c in data if c.isdigit())
-        blanks = {str(b1), str(b2)}
         out, i = [], 0
         while i < len(digits):
             d = digits[i]
-            if d in blanks and i + 1 < len(digits):
+            if d in escapes and i + 1 < len(digits):
                 out.append(dec.get(digits[i:i + 2], "?")); i += 2
             else:
                 out.append(dec.get(d, "?")); i += 1

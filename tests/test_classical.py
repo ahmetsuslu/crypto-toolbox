@@ -678,12 +678,115 @@ class QualityTest(unittest.TestCase):
             ADFGVXOp: ["direction", "square", "key"],
             PlayfairOp: ["direction", "key", "filler"],
             HillOp: ["direction", "matrix", "pad"],
-            StraddlingCheckerboardOp: ["direction", "key", "blank1", "blank2"],
+            StraddlingCheckerboardOp: ["direction", "key", "blank1", "blank2", "board"],
             PolybiusOp: ["direction", "key", "delim"],
             BifidOp: ["direction", "key", "period"],
         }
         for cls, want in names.items():
             self.assertEqual([p.name for p in cls().params()], want, cls.__name__)
+
+
+
+class StraddlingBoardTest(unittest.TestCase):
+    """Kullanıcının girdiği tablo ('Tablo' alanı) ve yer tutuculu kompakt anahtar."""
+    # Klasik "ET AON RIS" düzeni: boş sütunlar 2 ve 6
+    BOARD = "ET.AON.RIS\nBCDFGHJKLM\nPQUVWXYZ./"
+    BASE = {"key": "", "blank1": 0, "blank2": 9}
+
+    def setUp(self):
+        self.op = StraddlingCheckerboardOp()
+
+    def run_(self, data, direction, **kw):
+        return self.op.run(data, dict(self.BASE, direction=direction, **kw))
+
+    def test_board_decode_and_encode(self):
+        ct = self.run_("ATTACK AT DAWN", ENC, board=self.BOARD)
+        self.assertEqual(ct, "31132127" + "31" + "223645")
+        self.assertEqual(self.run_(ct, DEC, board=self.BOARD), "ATTACKATDAWN")
+
+    def test_board_roundtrip_all_letters(self):
+        for text in ("THEQUICKBROWNFOXJUMPSOVERTHELAZYDOG", "ZZZ", "E"):
+            ct = self.run_(text, ENC, board=self.BOARD)
+            self.assertEqual(self.run_(ct, DEC, board=self.BOARD), text)
+
+    def test_board_overrides_key_and_blanks(self):
+        a = self.run_("31132127", DEC, board=self.BOARD)
+        b = self.op.run("31132127", {"direction": DEC, "key": "ZEBRA", "blank1": 4, "blank2": 5,
+                                     "board": self.BOARD})
+        self.assertEqual(a, b)
+
+    def test_board_layouts_are_equivalent(self):
+        variants = [
+            "E T . A O N . R I S\nB C D F G H J K L M\nP Q U V W X Y Z . /",
+            "sütun: 0 1 2 3 4 5 6 7 8 9\nüst: E T — A O N — R I S\n\"2\": BCDFGHJKLM\n\"6\": PQUVWXYZ./",
+            "ET-AON-RIS\n6: PQUVWXYZ./\n2: BCDFGHJKLM",
+            "\n  ET.AON.RIS  \n\nBCDFGHJKLM\nPQUVWXYZ./\n",
+        ]
+        ct = self.run_("ATTACKATDAWN", ENC, board=self.BOARD)
+        for v in variants:
+            with self.subTest(v=v):
+                self.assertEqual(self.run_(ct, DEC, board=v), "ATTACKATDAWN")
+                self.assertEqual(self.run_("ATTACKATDAWN", ENC, board=v), ct)
+
+    def test_unused_cells_never_appear(self):
+        # 68 = '.' ve 69 = '/' hücreleri kullanılmaz: çözümde '?' olur, kodlamada atlanır
+        out = self.run_("68691", DEC, board=self.BOARD)
+        self.assertNotIn(".", out)
+        self.assertNotIn("/", out)
+        self.assertEqual(out, "??T")
+        self.assertEqual(self.run_("A.B/", ENC, board=self.BOARD), "320")
+
+    def test_board_errors(self):
+        cases = {
+            "ET.AON.RI\nBCDFGHJKLM\nPQUVWXYZ./": "10 hücre",
+            "ETXAONYRIS\nBCDFGHJKLM": "boş (kaçış) sütun yok",
+            "ET.AON.RIS\nBCDFGHJKLM": "her biri için bir satır",
+            "ET.AON.RIS\n2: BCDFGHJKLM\n2: PQUVWXYZ./": "iki satır",
+            "ET.AON.RIS\n5: BCDFGHJKLM\nPQUVWXYZ./": "boş sütun değil",
+            "ET.AON.RIS\nBCDFGHJKLE\nPQUVWXYZ./": "iki kez",
+        }
+        for board, msg in cases.items():
+            with self.subTest(msg=msg):
+                with self.assertRaises(ValueError) as cm:
+                    self.run_("123", DEC, board=board)
+                self.assertIn(msg, str(cm.exception))
+
+    def test_trailing_escape_digit(self):
+        self.assertEqual(self.run_("32", DEC, board=self.BOARD), "A?")
+
+    def test_compact_key_keeps_placeholder_positions(self):
+        # Kompakt anahtar: üst satırın 8 dolu sütunu + 2. ve 6. satırlar; '.' ve '/' yerinde kalır
+        key = "ETAONRIS" + "BCDFGHJKLM" + "PQUVWXYZ./"
+        ct = self.run_("ATTACKATDAWN", ENC, board=self.BOARD)
+        got = self.op.run(ct, {"direction": DEC, "key": key, "blank1": 2, "blank2": 6, "board": ""})
+        self.assertEqual(got, "ATTACKATDAWN")
+        moved = "ETAONRIS" + ".BCDFGHJKL" + "MPQ/UVWXYZ"     # yer tutucular satır içinde
+        board2 = "ET.AON.RIS\n.BCDFGHJKL\nMPQ/UVWXYZ"
+        for text in ("ATTACKATDAWN", "MAXIMUM"):
+            a = self.op.run(text, {"direction": ENC, "key": moved, "blank1": 2, "blank2": 6, "board": ""})
+            b = self.run_(text, ENC, board=board2)
+            self.assertEqual(a, b, text)
+        # anahtara yazılan '.' ve '/' kullanılmayan hücredir: çözümde çıkmaz, kodlamada atlanır
+        p = {"key": moved, "blank1": 2, "blank2": 6, "board": ""}
+        self.assertEqual(self.op.run("2063", dict(p, direction=DEC)), "??")
+        self.assertEqual(self.op.run("A.B/", dict(p, direction=ENC)), "321")
+        # yazılmamışsa eski düzendeki gibi sembol olarak kalır
+        old = {"key": "", "blank1": 2, "blank2": 6, "board": ""}
+        self.assertEqual(self.op.run(".", dict(old, direction=ENC)), "68")
+
+    def test_key_without_placeholders_is_unchanged(self):
+        az = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        for key in ("", "ESTONIA", "JUMBLE", "zebra 123"):
+            self.assertEqual(StraddlingCheckerboardOp._cells(key), _square(key, az) + [".", "/"], key)
+
+    def test_board_hides_key_and_blanks(self):
+        from core.operation import is_active
+        prm = {p.name: p for p in self.op.params()}
+        vals = dict(self.BASE, direction=DEC, board="")
+        self.assertTrue(all(is_active(prm[n], vals) for n in ("key", "blank1", "blank2")))
+        vals["board"] = self.BOARD
+        self.assertFalse(any(is_active(prm[n], vals) for n in ("key", "blank1", "blank2")))
+        self.assertTrue(is_active(prm["board"], vals))
 
 
 if __name__ == "__main__":
