@@ -93,7 +93,9 @@ class HideInactiveTest(_Base):
     def test_hidden_note_text_and_visibility(self):
         self.pp.build(CondOp())
         note = self.pp.hidden_note
-        self.assertEqual(note.text(), "7 ayar bu seçimde etkisiz olduğu için gizli")
+        self.assertTrue(note.text().startswith("7 ayar bu seçimde etkisiz olduğu için gizli — "),
+                        note.text())
+        self.assertTrue(note.text().endswith(": Manuel ile açılır"), note.text())
         self.assertFalse(note.isHidden())
         self.field("mode").setCurrentText("Manuel")
         self.assertTrue(note.isHidden(), "gizli alan yokken not görünmez")
@@ -815,7 +817,8 @@ class InvalidMarkTest(_Base):
         self.pp.mark_invalid(["zero"])
         self.assertTrue(self.pp._form.isRowVisible(self.field("zero")), "hatalı ayar gizli kalmaz")
         self.assertNotIn("zero", self.pp.hidden_names())
-        self.assertEqual(self.pp.hidden_note.text(), "6 ayar bu seçimde etkisiz olduğu için gizli")
+        self.assertEqual(self.pp.hidden_note.text(),
+                         "6 ayar bu seçimde etkisiz olduğu için gizli — Mod: Manuel ile açılır")
         self.assertEqual(len(heights), 1)
         self.field("note").setText("attack at dawn")       # changed → gizleme yeniden; işaret sürer
         self.assertTrue(self.pp._form.isRowVisible(self.field("zero")))

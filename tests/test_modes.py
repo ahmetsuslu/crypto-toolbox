@@ -612,12 +612,12 @@ class UndoAndClearTest(_Base):
         self.w.clear_out_btn.click()
         self.assertEqual(self.w.output.toPlainText(), "")
         self.assertEqual(self.w.input.toPlainText(), "attack at dawn", "girdiye dokunmaz")
-        acts = self.w.tool_menu.actions()
+        acts = self.w.edit_menu.actions()               # UX planı Aşama 4: Düzen menüsü
         self.assertIn(self.w.act_clear, acts)
         self.assertIn(self.w.act_clear_out, acts)
 
-    def test_input_actions_have_keyboard_path_in_tool_menu(self):
-        acts = self.w.tool_menu.actions()
+    def test_input_actions_have_keyboard_path_in_edit_menu(self):
+        acts = self.w.edit_menu.actions()               # UX planı Aşama 4: Düzen menüsü
         for a in (self.w.act_goto_src, self.w.act_upper, self.w.act_lower,
                   self.w.act_strip_ws, self.w.act_pin_in, self.w.act_clear):
             self.assertIn(a, acts, a.text())

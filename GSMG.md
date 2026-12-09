@@ -29,7 +29,8 @@ Beaufort + straddling checkerboard, SHA-256 sayfa adresleme, Bifid + matrixsumli
 - **Spiral kodlama + 🌀 Spiral görünüm:** metin spirali için ızgarayı, okuma yolunu ve
   iki okunuşu gösterir (⟳ / ⟲ arasında geçilebilir).
 - **Genel anahtar:** bir aday cevabı/anahtarı tüm anahtarlı araçlara ve reçete
-  düğümlerine tek seferde yazar (Four-square, Hill ve RSA alanları hariç).
+  adımlarına tek seferde bağlar; adımların kendi anahtarı korunur, 🔗 ile tek tek
+  çözülebilir (Four-square Anahtar 2, Hill ve RSA alanları hariç).
 
 ## İşleve göre araçlar (bu uygulamada mevcut)
 

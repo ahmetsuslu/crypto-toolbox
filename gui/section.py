@@ -303,7 +303,7 @@ class SectionHeader(QWidget):
 # ------------------------------------------------------------------ hata bandı
 class ErrorBand(QFrame):
     """Çıktının üstündeki hata bandı (varsayılan gizli). İleti kırpılmaz: sarılır, en çok
-    ~6 satır yüksekliğe büyür, fazlası kaydırılır. Metin seçilebilir; sağda "Kopyala"."""
+    ~6 satır yüksekliğe büyür, fazlası kaydırılır. Metin seçilebilir; sağda "Hatayı kopyala"."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -323,7 +323,7 @@ class ErrorBand(QFrame):
         self.view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.view.document().setDocumentMargin(2)
         self.copy_btn = QToolButton()
-        self.copy_btn.setText("Kopyala")
+        self.copy_btn.setText("Hatayı kopyala")
         self.copy_btn.setToolTip("Hata metninin tamamını panoya kopyalar")
         self.copy_btn.setMinimumHeight(BUTTON_MIN_H)
         self.copy_btn.clicked.connect(self.copy_to_clipboard)

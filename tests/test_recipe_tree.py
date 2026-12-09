@@ -60,7 +60,10 @@ class RecipeTreeTest(unittest.TestCase):
     def test_error_does_not_run_children(self):
         root = self.add("Base64")           # varsayılan yön Decode; 'Hello' geçersiz base64
         child = self.add("ROT13", root)
-        self.assertTrue(str(root["result"]).startswith("[HATA]"))
+        # UX planı Aşama 3: hata sonuç alanına yazılmaz (result=None, error_text)
+        self.assertTrue(root["error"])
+        self.assertIsNone(root["result"])
+        self.assertTrue(root["error_text"])
         self.assertIsNone(child["result"])
 
     # --------------------------------------------------------- taşı / sil

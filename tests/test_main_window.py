@@ -255,7 +255,10 @@ class RecipeErrorTest(_Base):
         _env.pump(DEBOUNCE)
 
     def test_whole_subtree_is_cleared(self):
-        self.assertTrue(self.root["result"].startswith("[HATA]"))
+        # UX planı Aşama 3: hata sonuç alanına yazılmaz (result=None, error_text)
+        self.assertTrue(self.root["error"])
+        self.assertIsNone(self.root["result"])
+        self.assertTrue(self.root["error_text"])
         self.assertIsNone(self.child["result"])
         self.assertIsNone(self.grand["result"], "torunun eski sonucu sıfırlanmalı")
         self.assertEqual(self.grand["input"], "")
@@ -266,12 +269,16 @@ class RecipeErrorTest(_Base):
         self.w._run_recipe()
         out = self.w.output.toPlainText()
         self.assertNotEqual(out, self.good)
-        self.assertTrue(out.startswith("[HATA]"), out)
+        # UX planı Aşama 3: hata çıktı değildir — çıktı boş, hata bantta
+        self.assertEqual(out, "")
+        self.assertTrue(self.w.error_band.is_active())
+        self.assertEqual(self.w.error_band.text(), self.w._node_error_text(self.root))
         msg = self.w.statusBar().currentMessage()
         self.assertIn("hata", msg.lower())
         self.assertIn("Base64", msg)
         self.w.recipe_run.click()
-        self.assertTrue(self.w.output.toPlainText().startswith("[HATA]"))
+        self.assertEqual(self.w.output.toPlainText(), "")
+        self.assertTrue(self.w.error_band.is_active())
 
     def test_child_of_failed_parent_gets_blank_input(self):
         self.select_node(self.child)
@@ -296,11 +303,13 @@ class RecipeErrorTest(_Base):
         mid = self.add("Base64", root)              # 'Uryyb' geçersiz base64
         leaf = self.add("MD5", mid)
         self.assertEqual(root["result"], "Uryyb")
-        self.assertTrue(mid["result"].startswith("[HATA]"))
+        self.assertTrue(mid["error"])
+        self.assertIsNone(mid["result"])
         self.assertIsNone(leaf["result"])
         self.w._exit_node_mode()
         self.w._run_recipe()
-        self.assertEqual(self.w.output.toPlainText(), mid["result"])
+        self.assertEqual(self.w.output.toPlainText(), "")
+        self.assertEqual(self.w.error_band.text(), self.w._node_error_text(mid))
 
 
 # --------------------------------------------------------------------------
@@ -368,14 +377,20 @@ class GlobalKeyTest(_Base):
         self.w._select_tool_by_name("Vigenère")
         self.assertEqual(self.field("key").text(), "LEMON")
         self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key="LEMON"))
+        # UX planı Aşama 3: bağlı alan salt-okunur; elle anahtar için bağ çözülür (zincir ikonu)
+        self.assertTrue(self.field("key").isReadOnly())
+        self.w.params.key_link_toggled.emit(False)
         self.field("key").setText("ZZZ")
         _env.pump(20)
         self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key="ZZZ"),
                          "ekrandaki anahtar ile hesap uyuşmalı")
         self.w.run_op()
         self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key="ZZZ"))
-        # genel anahtar değişince alan yeniden doldurulur
+        # bağı çözülmüş araç genel anahtar değişince kendi değerinde kalır; bağlanınca izler
         self.w.global_key.setText("ORANGE")
+        self.assertEqual(self.field("key").text(), "ZZZ")
+        self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key="ZZZ"))
+        self.w.params.key_link_toggled.emit(True)
         self.assertEqual(self.field("key").text(), "ORANGE")
         self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key="ORANGE"))
 
@@ -396,24 +411,36 @@ class GlobalKeyTest(_Base):
         self.assertEqual(self.field("key").text(), "MYKEY")
         self.assertEqual(root["values"]["key"], root_key)
 
-    def test_unchecking_keeps_fields(self):
-        self._global("LEMON")
+    def test_unchecking_returns_to_own_values(self):
+        # UX planı Aşama 3: genel anahtar alana yazılmaz; kutu kalkınca alanın kendi değeri
+        # (değişmemiş) yeniden geçerli olur
         self.w._select_tool_by_name("Vigenère")
-        self.w.use_global_key.setChecked(False)
+        own = self.field("key").text()
+        self._global("LEMON")
         self.assertEqual(self.field("key").text(), "LEMON")
-        self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key="LEMON"))
+        self.w.use_global_key.setChecked(False)
+        self.assertEqual(self.field("key").text(), own)
+        self.assertFalse(self.field("key").isReadOnly())
+        self.assertEqual(self.w.output.toPlainText(), self.run_tool("Vigenère", TEXT, key=own))
 
     def test_new_nodes_receive_global_key(self):
+        # UX planı Aşama 3: yeni anahtarlı adım bağlı başlar; anahtar çalıştırmada çözülür,
+        # saklı değere yazılmaz
         self._global("LEMON")
+        default = self.w._default_values(self.w.registry.get("Vigenère"))["key"]
         n1 = self.add("Vigenère")
-        self.assertEqual(n1["values"]["key"], "LEMON")
+        self.assertTrue(n1["key_linked"])
+        self.assertEqual(n1["values"]["key"], default)
         self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="LEMON"))
         n2 = self.add("Vigenère", n1)
-        self.assertEqual(n2["values"]["key"], "LEMON")
+        self.assertTrue(n2["key_linked"])
+        self.assertEqual(n2["result"], self.run_tool("Vigenère", n1["result"], key="LEMON"))
         n3 = self.add("OpenSSL AES (enc -pass)")
-        self.assertEqual(n3["values"]["password"], "LEMON")
+        self.assertTrue(n3["key_linked"])
+        self.assertEqual(self.w._resolve_node(n3)["password"], "LEMON")
         n4 = self.add("MD5")
-        self.assertNotIn("LEMON", [str(v) for v in n4["values"].values()])
+        self.assertFalse(n4["key_linked"])
+        self.assertNotIn("LEMON", [str(v) for v in self.w._resolve_node(n4).values()])
 
     def test_global_key_change_reaches_all_nodes(self):
         self._global("LEMON")
@@ -421,11 +448,12 @@ class GlobalKeyTest(_Base):
         n2 = self.add("Vigenère", n1)
         n3 = self.add("OpenSSL AES (enc -pass)")
         self.select_node(n2)
+        stored = [dict(n["values"]) for n in (n1, n2, n3)]
         self.w.global_key.setText("ORANGE")
         _env.pump(20)
-        self.assertEqual(n1["values"]["key"], "ORANGE")
-        self.assertEqual(n2["values"]["key"], "ORANGE")
-        self.assertEqual(n3["values"]["password"], "ORANGE")
+        # UX planı Aşama 3: saklı değerler değişmez, çalıştırmada genel anahtar kullanılır
+        self.assertEqual([n["values"] for n in (n1, n2, n3)], stored)
+        self.assertEqual(self.w._resolve_node(n3)["password"], "ORANGE")
         self.assertEqual(self.field("key").text(), "ORANGE")
         r1 = self.run_tool("Vigenère", TEXT, key="ORANGE")
         self.assertEqual(n1["result"], r1)
@@ -439,7 +467,6 @@ class GlobalKeyTest(_Base):
         self.w.global_key.setText("LEMON")
         self.w.use_global_key.setChecked(True)
         _env.pump(20)
-        self.assertEqual(n1["values"]["key"], "LEMON")
         self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="LEMON"))
         self.assertEqual(self.w.output.toPlainText(), tool_out, "tek-araç çıktısı ezilmemeli")
 
@@ -448,19 +475,21 @@ class GlobalKeyTest(_Base):
         n1 = self.add("Vigenère")
         n2 = self.add("Vigenère")
         self.select_node(n1)
+        self.w.params.key_link_toggled.emit(False)      # UX planı Aşama 3: elle anahtar = bağsız
         self.field("key").setText("ZZZ")
         _env.pump(20)
         self.select_node(n2)
         self.select_node(n1)
         self.assertEqual(self.field("key").text(), "ZZZ")
         self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="ZZZ"))
-        self.assertEqual(n2["values"]["key"], "LEMON")
+        self.assertEqual(n2["result"], self.run_tool("Vigenère", TEXT, key="LEMON"))
 
     def test_run_button_in_node_mode_matches_node_result(self):
         self._global("LEMON")
         n1 = self.add("Vigenère")
         n2 = self.add("Vigenère", n1)
         self.select_node(n1)
+        self.w.params.key_link_toggled.emit(False)      # UX planı Aşama 3: elle anahtar = bağsız
         self.field("key").setText("KEY")
         _env.pump(20)
         self.select_node(n2)
@@ -504,7 +533,7 @@ class GlobalKeyTest(_Base):
         self.assertEqual(len(runs), 1)
         self.assertTrue(self.w.use_global_key.isChecked())
         self.assertEqual(self.w.global_key.text(), "PINKEY")
-        self.assertEqual(n1["values"]["key"], "PINKEY")
+        self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="PINKEY"))
         self.assertEqual(self.field("key").text(), "PINKEY")
 
     def test_reset_params_reapplies_global_key(self):
@@ -542,9 +571,9 @@ class PersistToolParamsTest(_Base):
         _env.pump(300)
         self.w._select_tool_by_name("Beaufort")
         self.assertNotEqual(self.field("key").text(), "LEMON")
+        # UX planı Aşama 5: aracın son parametreleri (toolParams) yeniden seçimde de gelir
         self.w._select_tool_by_name("Vigenère")
-        self.assertNotEqual(self.field("key").text(), "LEMON",
-                            "yeniden seçimde varsayılanlar gelmeli (yalnız açılışta geri yüklenir)")
+        self.assertEqual(self.field("key").text(), "LEMON")
 
     def test_corrupt_saved_params_are_ignored(self):
         self.w._select_tool_by_name("Vigenère")
@@ -835,7 +864,7 @@ class ChildNodeInputGuardTest(_Base):
         self.w.input.insertPlainText("ilk metin")       # kullanıcı yazımı gibi (geri alınabilir)
         _env.pump(20)
         self.w.pinboard.send_to_input.emit("PINNED")
-        _env.pump(20)
+        _env.pump(DEBOUNCE)
         self.assertEqual(self.w.input.toPlainText(), "PINNED")
         self.assertEqual(self.w.output.toPlainText(), "CVAARQ")
         self.assertTrue(self.w.input.document().isUndoAvailable(), "Ctrl+Z eski girdiyi geri getirmeli")
@@ -855,11 +884,13 @@ class ChildNodeInputGuardTest(_Base):
         self.w.strip_ws_btn.click()
         self.assertEqual(self.w.input.toPlainText(), "helloworld")
         self.assertEqual(self.w.recipe_src, "helloworld")
+        _env.pump(DEBOUNCE)
         self.assertEqual(self.w.output.toPlainText(), "uryybjbeyq")
         self.w.swap_btn.click()
         self.assertEqual(self.w.input.toPlainText(), "uryybjbeyq")
         self.w.clear_btn.click()
         self.assertEqual(self.w.input.toPlainText(), "")
+        _env.pump(DEBOUNCE)
         self.assertEqual(self.w.output.toPlainText(), "")
         self.assertEqual(self.w.recipe_src, "")
 
@@ -944,7 +975,8 @@ class ExitNodeModeTest(_Base):
         self.assertIsNone(self.w.current_step)
         self.assertIsNone(self.w.current_op)
         self.assertEqual(self.w.mode_badge.text(), "ARAÇ SEÇİLMEDİ")
-        self.assertEqual(self.w.op_title.text(), "Soldan bir araç ya da reçeteden bir adım seçin")
+        self.assertEqual(self.w.op_title.text(), "Soldan bir araç seçin")
+        self.assertFalse(self.w.start_btn.isHidden())
         self.assertEqual(self.w.op_desc.text(), "")
         self.assertEqual(self.w.params.values(), {})
         self.assertFalse(self.w.input.isReadOnly())
@@ -1356,7 +1388,8 @@ class AlreadyFixedRegressionTest(_Base):
         self.assertEqual(self.field("key").text(), "LEMON")
         self.assertEqual(self.w.output.toPlainText(), "ATTACKATDAWN")
         third = self.add("Vigenère")
-        self.assertEqual(third["values"]["key"], "LEMON")
+        self.assertTrue(third["key_linked"])                    # UX planı Aşama 3
+        self.assertEqual(third["result"], "ATTACKATDAWN")
 
 
 # --------------------------------------------------------------------------
@@ -1400,15 +1433,18 @@ class EmptyGlobalKeyTest(_Base):
         self.assertEqual(self.field("key").text(), "MYKEY")
         self.assertEqual(self.w.output.toPlainText(), out)
 
-    def test_clearing_text_keeps_last_applied_key(self):
+    def test_clearing_text_returns_to_own_keys(self):
+        # UX planı Aşama 3: genel anahtar alanlara yazılmaz; metin silinince adımlar kendi
+        # (hiç değişmemiş) anahtarlarıyla çalışır
         n1, n2, n3 = self._three_nodes()
         self.w.use_global_key.setChecked(True)
         self.w.global_key.setText("LEMON")
         _env.pump(20)
-        self.assertEqual([n["values"]["key"] for n in (n1, n2, n3)], ["LEMON"] * 3)
+        self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="LEMON"))
         self.w.global_key.setText("")
         _env.pump(20)
-        self.assertEqual([n["values"]["key"] for n in (n1, n2, n3)], ["LEMON"] * 3)
+        self.assertEqual([n["values"]["key"] for n in (n1, n2, n3)], ["AAA", "BBB", "CCC"])
+        self.assertEqual(n1["result"], self.run_tool("Vigenère", TEXT, key="AAA"))
         self.assertFalse(any(n["error"] for n in (n1, n2, n3)))
 
     def test_empty_key_is_not_written_to_new_nodes_or_selected_tools(self):
@@ -1425,12 +1461,13 @@ class EmptyGlobalKeyTest(_Base):
         self.w._reset_params()
         self.assertEqual(self.field("key").text(), default)
 
-    def test_non_empty_key_still_overwrites(self):          # P4 korunur
+    def test_non_empty_key_reaches_all_linked_steps(self):  # P4 korunur (UX planı Aşama 3)
         n1, n2, n3 = self._three_nodes()
         self.w.global_key.setText("LEMON")
         self.w.use_global_key.setChecked(True)
         _env.pump(20)
-        self.assertEqual([n["values"]["key"] for n in (n1, n2, n3)], ["LEMON"] * 3)
+        self.assertEqual([self.w._resolve_node(n)["key"] for n in (n1, n2, n3)], ["LEMON"] * 3)
+        self.assertEqual([n["values"]["key"] for n in (n1, n2, n3)], ["AAA", "BBB", "CCC"])
 
 
 # --------------------------------------------------------------------------
@@ -1641,8 +1678,11 @@ class RichNodeSingleComputeTest(_Base):
         self.w._rebuild_recipe_tree(select=node)
         self.w.run_btn.click()
         self.assertTrue(node["error"])
-        self.assertIn("patladı", node["result"])
-        self.assertIn("patladı", self.w.output.toPlainText())
+        # UX planı Aşama 3: hata sonuç değil (error_text) ve çıktı değil (bant)
+        self.assertIsNone(node["result"])
+        self.assertIn("patladı", node["error_text"])
+        self.assertEqual(self.w.output.toPlainText(), "")
+        self.assertIn("patladı", self.w.error_band.text())
         self.assertEqual(self.w.statusBar().currentMessage(),
                          "Reçete: 1 adım · 1 hatalı (ilk: Bozuk zengin araç)")
 
@@ -1735,7 +1775,7 @@ class LegacyDefaultsTest(_Base):
             self.assertIs(root["values"]["strict_pad"], strict)
             self.assertIs(root["error"], strict)
             if strict:
-                self.assertIn("Dolgu geçersiz", root["result"])
+                self.assertIn("Dolgu geçersiz", root["error_text"])     # UX planı Aşama 3
             else:
                 self.assertEqual(root["result"], self.RAW)
 
@@ -1793,7 +1833,8 @@ class LegacyDefaultsTest(_Base):
             self.assertIs(self.w.params.values()["strict_pad"], strict)
             out = self.w.output.toPlainText()
             if strict:
-                self.assertIn("Dolgu geçersiz", out)
+                self.assertEqual(out, "")                       # UX planı Aşama 3: bantta
+                self.assertIn("Dolgu geçersiz", self.w.error_band.text())
             else:
                 self.assertEqual(out, self.RAW)
 
@@ -2066,7 +2107,9 @@ class FriendlyErrorTest(_Base):
         self.field("key").setText("kisa")
         self.w.input.setPlainText("merhaba")
         self.w.run_op()
-        out = self.w.output.toPlainText()
+        # UX planı Aşama 3: hata ve ipucu çıktının üstündeki bantta; çıktı boş
+        self.assertEqual(self.w.output.toPlainText(), "")
+        out = self.w.error_band.text()
         self.assertTrue(out.startswith("⚠ Hata: "), out)
         self.assertIn("\n\n💡 İpucu: " + self.KEYLEN, out)
         self.assertTrue(self.w.statusBar().currentMessage().startswith("✖ ValueError: "))
@@ -2074,7 +2117,7 @@ class FriendlyErrorTest(_Base):
         self.w._select_tool_by_name(self.BIGINT)
         self.w.input.setPlainText("   ")
         self.w.run_op()
-        out = self.w.output.toPlainText()
+        out = self.w.error_band.text()
         self.assertTrue(out.startswith("⚠ Hata: "), out)
         self.assertNotIn("💡", out)
 

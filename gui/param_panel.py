@@ -221,6 +221,19 @@ class ParamPanel(QWidget):
         self.height_changed.emit()
 
     def build(self, op: Operation):
+        """Paneli aracın alanlarıyla kurar. Görünür panel kurulum boyunca GİZLENİR: görünür
+        bir üste eklenen alanları Qt olay döngüsünde kendiliğinden gösterir
+        (QLayout.addChildWidget) ve etkisiz diye gizlenen satırlar yeniden görünürdü."""
+        shown = not self.isHidden()
+        if shown:
+            self.hide()
+        try:
+            self._build(op)
+        finally:
+            if shown:
+                self.show()
+
+    def _build(self, op: Operation):
         self._clear()
         params = op.params()
         if not params:
@@ -255,14 +268,34 @@ class ParamPanel(QWidget):
         hidden = [name for name, vis in shown.items() if not vis]
         self._keep_focus(shown)
         for name, (_prm, w) in self._widgets.items():
-            if self._form.isRowVisible(w) != shown[name]:
+            # Kurulumda (force) her satıra açıkça uygulanır: görünür panele yeni eklenen satır
+            # henüz gösterilmemişken isRowVisible yanıltıcı olabilir
+            if force or self._form.isRowVisible(w) != shown[name]:
                 self._form.setRowVisible(w, shown[name])
         if hidden != self._hidden or force:
             self._hidden = hidden
             n = len(hidden)
-            self.hidden_note.setText(f"{n} ayar bu seçimde etkisiz olduğu için gizli")
+            note = f"{n} ayar bu seçimde etkisiz olduğu için gizli"
+            opener = self._opener(vals, hidden) if n else ""
+            self.hidden_note.setText(note + (f" — {opener} ile açılır" if opener else ""))
             self._form.setRowVisible(self.hidden_note, n > 0)
             self.height_changed.emit()
+
+    def _opener(self, vals: dict, hidden: list) -> str:
+        """Gizli alanların en çoğunu açan tek seçim ("Mod: Manuel"); yoksa "". Görünür açılır
+        listelerin diğer seçenekleri denenir (yüklemler saf: değerlere dokunulmaz)."""
+        best, best_n = "", 0
+        for name, (prm, _w) in self._widgets.items():
+            if name in hidden or prm.ptype != "choice" or not prm.choices:
+                continue
+            for choice in prm.choices:
+                if choice == vals.get(name):
+                    continue
+                trial = dict(vals, **{name: choice})
+                n = sum(1 for h in hidden if _is_active(self._widgets[h][0], trial))
+                if n > best_n:
+                    best, best_n = f"{prm.label}: {choice}", n
+        return best
 
     def _keep_focus(self, shown: dict):
         """Odak gizlenecek bir alandaysa, gizlemeden önce en yakın görünür alana (önce üstteki,

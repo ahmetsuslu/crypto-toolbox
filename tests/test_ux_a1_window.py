@@ -87,14 +87,16 @@ class MainToolbarTest(_Base):
         self.assertFalse(tb.isMovable())
         acts = tb.actions()
         self.assertIs(acts[0], self.w.act_run)
-        self.assertIs(tb.widgetForAction(acts[1]), self.w.live_box, "Canlı onay kutusu olarak")
+        self.assertIs(tb.widgetForAction(acts[1]), self.w.live_box, "Yazarken onay kutusu olarak")
         self.assertTrue(acts[2].isSeparator())
         self.assertIs(tb.widgetForAction(acts[3]), self.w.use_global_key)
         self.assertIs(tb.widgetForAction(acts[4]), self.w.global_key)
-        self.assertTrue(acts[5].isSeparator())
-        self.assertIs(acts[6], self.w.act_brute)
-        self.assertIs(acts[7], self.w.dock.toggleViewAction())
-        self.assertEqual(len(acts), 8)
+        # UX planı Aşama 3: genel anahtarın yanında açık araçtaki karşılığı ("bu araçta: …")
+        self.assertIs(tb.widgetForAction(acts[5]), self.w.key_info)
+        self.assertTrue(acts[6].isSeparator())
+        self.assertIs(acts[7], self.w.act_brute)
+        self.assertIs(acts[8], self.w.dock.toggleViewAction())
+        self.assertEqual(len(acts), 9)
         self.assertGreaterEqual(self.w.global_key.minimumWidth(), 120)
         self.assertEqual(self.w.global_key.sizePolicy().horizontalPolicy(), QSizePolicy.Expanding)
 
@@ -151,16 +153,25 @@ class MainToolbarTest(_Base):
         self.assertTrue(self.w.live_chk.isChecked())
         self.assertEqual(self.w.input.toPlainText(), "abc")
         self.w.input.clear()
+        # UX planı Aşama 4: girdi boşken Tam Brute-Force devre dışı; tuş alana bir şey yazmaz
+        self.assertFalse(self.w.act_brute.isEnabled())
+        before = self.msg()
         QTest.keyClick(self.w.input, Qt.Key_B, Qt.ControlModifier)
         _env.pump(20)
-        self.assertIn("Önce girdi", self.msg(), "Ctrl+B → Tam Brute-Force (girdi boş: uyarı)")
+        self.assertEqual(self.w.input.toPlainText(), "")
+        self.assertEqual(self.msg(), before)
+        self.assertIsNone(getattr(self.w, "_brute_dlg", None))
 
     def test_tool_menu_gives_keyboard_path_to_actions(self):
         menus = [a.text() for a in self.w.menuBar().actions()]
         self.assertLess(menus.index("Araç"), menus.index("Görünüm"))
         acts = self.w.tool_menu.actions()
-        for a in (self.w.act_run, self.w.act_live, self.w.act_brute, self.w.act_swap,
-                  self.w.act_pin_out, self.w.act_copy, self.w.act_clear, self.w.act_clear_out):
+        for a in (self.w.act_run, self.w.act_live, self.w.act_brute):
+            self.assertIn(a, acts)
+        # UX planı Aşama 4: girdi/çıktı eylemleri Düzen menüsünde
+        acts = self.w.edit_menu.actions()
+        for a in (self.w.act_swap, self.w.act_pin_out, self.w.act_copy, self.w.act_clear,
+                  self.w.act_clear_out):
             self.assertIn(a, acts)
 
     def test_old_names_live_in_the_toolbar(self):
@@ -170,7 +181,7 @@ class MainToolbarTest(_Base):
         self.assertIs(self.w.run_btn, tb.widgetForAction(self.w.act_run))
         self.assertIs(self.w.brute_btn, tb.widgetForAction(self.w.act_brute))
         self.assertEqual(self.w.run_btn.text(), "▶ Çalıştır")
-        self.assertEqual(self.w.live_chk.text(), "Canlı (otomatik çalıştır)")
+        self.assertEqual(self.w.live_chk.text(), "Yazarken çalıştır")    # UX planı Aşama 3
         self.assertEqual(self.w.brute_btn.text(), "🔨 Tam Brute-Force")
 
     def test_bottom_button_row_is_gone(self):
@@ -186,7 +197,8 @@ class MainToolbarTest(_Base):
         self.assertEqual(self.w.output.toPlainText(), "Uryyb")
         self.w.live_chk.setChecked(True)
         self.w.input.setPlainText("World")
-        self.assertEqual(self.w.output.toPlainText(), "Jbeyq", "Canlı açıkken anında çalışır")
+        _env.pump(DEBOUNCE)                 # UX planı Aşama 3: yazım durunca (200 ms) çalışır
+        self.assertEqual(self.w.output.toPlainText(), "Jbeyq", "Yazarken açıkken çalışır")
 
     def test_ctrl_enter_runs_the_tool(self):
         self.show()
@@ -212,16 +224,23 @@ class OutputStripTest(_Base):
     def test_strip_sits_above_output_with_old_names(self):
         bar = self.w.out_bar
         self.assertIsInstance(bar, QToolBar)
+        # UX planı Aşama 4: şerit Çıktı bölümünün başlık şeridindedir (çıktının üstünde)
         lay = self.w.output.parentWidget().layout()
-        self.assertLess(lay.indexOf(bar), lay.indexOf(self.w.output))
+        self.assertIs(bar.parentWidget(), self.w.out_box.header)
+        self.assertLess(lay.indexOf(self.w.out_box.header), lay.indexOf(self.w.output))
         # UX planı Aşama 2: tek "Temizle" ikiye bölündü — şeritte "Çıktıyı temizle", girdi
         # satırında "Girdiyi temizle" (clear_btn)
         for b in (self.w.swap_btn, self.w.pin_out_btn, self.w.copy_btn, self.w.clear_out_btn):
             self.assertIs(b.parentWidget(), bar)
+        # UX planı Aşama 4: çıktı boşken taşı/Pano'ya/kopyala devre dışı, çıktı varken etkin
+        self.assertFalse(self.w.copy_btn.isEnabled())
+        self.w.input.setPlainText("Hello")
+        self.w._select_tool_by_name("ROT13")
+        for b in (self.w.swap_btn, self.w.pin_out_btn, self.w.copy_btn, self.w.clear_out_btn):
             self.assertTrue(b.isEnabled())
         self.assertEqual([a.text() for a in bar.actions()],
-                         ["⇅ Çıktıyı girdiye taşı", "📌 Çıktıyı panoya", "⧉ Çıktıyı kopyala",
-                          "Çıktıyı temizle"])
+                         ["Çıktıyı girdiye taşı", "Çıktıyı Pano'ya", "Çıktıyı kopyala",
+                          "Çıktıda ara", "Satır kaydır", "Çıktıyı temizle"])
 
     def test_strip_buttons_still_work(self):
         self.w.input.setPlainText("Hello")
@@ -264,15 +283,16 @@ class OutputStripTest(_Base):
         self.assertTrue(ext and ext[0].isVisible())
 
     def test_spiral_button_beside_reset(self):
-        self.assertIs(self.w.spiral_btn.parentWidget(), self.w.reset_btn.parentWidget())
-        lay = self.w.reset_btn.parentWidget().layout().itemAt(0).layout()
-        self.assertGreaterEqual(lay.indexOf(self.w.spiral_btn), 0)
-        self.assertGreaterEqual(lay.indexOf(self.w.reset_btn), 0)
-        self.assertTrue(self.w.spiral_btn.sizePolicy().retainSizeWhenHidden())
+        # UX planı Aşama 4: ikisi de Parametreler şeridinde (şerit eylemleri » menüsüne taşar,
+        # pencerenin asgarisini değiştirmez)
+        bar = self.w.param_box.header.toolbar
+        self.assertIs(self.w.spiral_btn.parentWidget(), bar)
+        self.assertIs(self.w.reset_btn.parentWidget(), bar)
+        self.assertEqual(bar.actions(), [self.w.act_reset_params, self.w.act_spiral])
         self.w._select_tool_by_name("Spiral kodlama")
-        self.assertFalse(self.w.spiral_btn.isHidden())
+        self.assertTrue(self.w.act_spiral.isVisible())
         self.w._select_tool_by_name("ROT13")
-        self.assertTrue(self.w.spiral_btn.isHidden())
+        self.assertFalse(self.w.act_spiral.isVisible())
 
 
 # --------------------------------------------------------------------------
@@ -294,25 +314,25 @@ class HiddenMinimumSourcesTest(_Base):
         self.assertEqual(self.w.op_title.toolTip(), "Reçete › Atbash")
 
     def test_narrow_stats_show_whole_parts_only(self):
+        # UX planı Aşama 4: istatistik şeritteki StatsLabel'da; dar alanda kısa biçim
+        # ("611 kr · 19 benzersiz"), sayı hiçbir zaman ortadan kesilmez; tam satır ipucunda
         self.show()                                 # yeniden boyut olayı görünür etikette gelir
         self.w.input.setPlainText("attack at dawn " * 40 + "\n1234567890")
         _env.pump(300)
         lbl = self.w.in_stats
         full = lbl.text()
-        parts = full.split("  ·  ")
-        self.assertGreater(len(parts), 5)
+        self.assertGreater(len(full.split("  ·  ")), 5)
         self.assertEqual(lbl.toolTip(), full)
+        allowed = {full, lbl.short_text(), lbl.short_text().split(" · ")[0], ""}
+        self.assertEqual(lbl.short_text(), "611 kr · 19 benzersiz")
         lbl.resize(lbl.fontMetrics().horizontalAdvance(full) + 20, lbl.height())
         self.assertEqual(lbl.shown_text(), full, "geniş alanda tam satır")
-        for width in (400, 250, 160):
+        for width in (400, 120, 60, 10):
             lbl.resize(width, lbl.height())
             shown = lbl.shown_text()
-            k = shown.count("  ·  ") + 1
-            self.assertEqual(shown, "  ·  ".join(parts[:k]), "parça ortadan kesilmez")
-            self.assertLess(k, len(parts))
-            if k > 1:
-                self.assertLessEqual(lbl.fontMetrics().horizontalAdvance(shown),
-                                     lbl.contentsRect().width())
+            self.assertIn(shown, allowed, "parça ortadan kesilmez")
+            self.assertLessEqual(lbl.fontMetrics().horizontalAdvance(shown),
+                                 lbl.contentsRect().width())
             self.assertEqual(lbl.text(), full, "text() ve ipucu tam metni taşır")
             self.assertEqual(lbl.toolTip(), full)
 
@@ -347,9 +367,9 @@ class HiddenMinimumSourcesTest(_Base):
 
     def test_stats_use_theme_size_and_color(self):
         from gui import theme
-        css = self.w.in_stats.styleSheet()
-        self.assertIn(f"font-size:{theme.STATS_PX}px", css)
-        self.assertIn(theme.css("muted"), css)
+        # UX planı Aşama 4: StatsLabel yazı boyunu fontla, rengi tema rolüyle verir
+        self.assertEqual(self.w.in_stats.font().pixelSize(), theme.STATS_PX)
+        self.assertIn(theme.css("muted"), self.w.in_stats.styleSheet())
 
 
 # --------------------------------------------------------------------------
@@ -626,7 +646,9 @@ class FocusChainTest(_Base):
             stops = self.tab_stops(self.w.input, limit=60)
             with self.subTest(tool=op.name):
                 self.assertLessEqual(len(stops), 45, [type(s).__name__ for s in stops])
-                fields = [self.w._focus_target(w) for _p, w in self.w.params._widgets.values()]
+                # UX planı Aşama 5: etkisiz (gizli) satırların alanları durak değildir
+                fields = [self.w._focus_target(w) for _p, w in self.w.params._widgets.values()
+                          if not w.isHidden()]
                 fields = [f for f in fields if f is not None]
                 self.assertIs(stops[1], fields[0] if fields else self.w.output)
                 if fields:
@@ -642,16 +664,18 @@ class FocusChainTest(_Base):
                 self.assertEqual(bare, [], "ana penceredeki kaydırma alanı Tab durağı olmamalı")
 
     def test_param_buttons_come_before_input_not_after_output(self):
+        # UX planı Aşama 4: Sıfırla / Spiral görünüm şerit düğmesidir (Tab durağı değil);
+        # klavye yolu Araç menüsü. Çıktıdan sonra yukarı dönen durak yok.
         self.show()
         self.w._select_tool_by_name("Spiral kodlama")
         _env.pump(20)
         stops = self.tab_stops(self.w.input)
         self.assertEqual(self.w.param_scroll.focusPolicy(), Qt.NoFocus)
         self.assertNotIn(self.w.param_scroll, stops)
-        out = stops.index(self.w.output)
-        self.assertNotIn(self.w.reset_btn, stops[:out], "çıktıdan sonra yukarı dönülmez")
-        self.assertIs(stops[-1], self.w.reset_btn, "Sıfırla, girdiden hemen önce")
-        self.assertIs(stops[-2], self.w.spiral_btn)
+        self.assertNotIn(self.w.reset_btn, stops)
+        self.assertNotIn(self.w.spiral_btn, stops)
+        for a in (self.w.act_reset_params, self.w.act_spiral):
+            self.assertIn(a, self.w.tool_menu.actions())
 
     def test_chain_follows_node_selection(self):
         self.show()
@@ -892,11 +916,14 @@ class SingleFlowWindowTest(_Base):
 class OldNamesClickableTest(_Base):
     """K11: test altyapısının ve kullanıcının alıştığı adlar çözülür ve tıklanabilir."""
 
-    NAMES = ("run_btn", "brute_btn", "swap_btn", "pin_out_btn", "copy_btn", "clear_btn",
-             "clear_out_btn",
-             "spiral_btn", "recipe_run", "recipe_clear", "step_del", "step_up", "step_down",
+    #: v1.28.0: girdi boşken girdi dönüşümleri ve "Girdiyi temizle" kapalıdır; bu yüzden girdiyi
+    #: boşaltan "Girdiyi temizle" en sonda tıklanır
+    NAMES = ("run_btn", "brute_btn", "swap_btn", "pin_out_btn", "copy_btn",
+             "clear_out_btn", "recipe_run", "recipe_clear",
              "add_root_btn", "add_child_btn", "to_upper_btn", "to_lower_btn", "strip_ws_btn",
-             "pin_in_btn", "reset_btn", "target_root_btn")
+             "pin_in_btn", "reset_btn", "target_root_btn", "clear_btn")
+    #: UX planı Aşama 4: yalnız adım seçiliyken etkin (tek yerden etkinlik: _refresh_actions)
+    STEP_NAMES = ("step_del", "step_up", "step_down")
 
     def test_names_resolve_and_click(self):
         from PySide6.QtWidgets import QMessageBox
@@ -915,7 +942,21 @@ class OldNamesClickableTest(_Base):
             b.click()
             _env.pump(5)
         self.assertIsNone(self.w.current_step, "kök adım → Tek araca dön")
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            self.w._select_step(self.w.recipe[0])
+            for n in self.STEP_NAMES:
+                b = getattr(self.w, n)
+                self.assertTrue(b.isEnabled(), n)
+                b.click()
+                _env.pump(5)
+        # "Spiral görünüm" yalnız Spiral kodlamada görünür ve etkindir
+        self.w._select_tool_by_name("Spiral kodlama")
+        self.assertTrue(self.w.spiral_btn.isEnabled())
         self.w._select_tool_by_name("ROT13")
+        self.assertFalse(self.w.spiral_btn.isEnabled())
+        # v1.28.0: parametresiz araçta "Sıfırla" kapalıdır; parametreli araçla sınanır
+        self.assertFalse(self.w.reset_btn.isEnabled())
+        self.w._select_tool_by_name("Caesar / ROT-N")
         self.assertFalse(self.w.target_root_btn.isHidden())
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No), \
                 mock.patch.object(QApplication, "clipboard"):
@@ -929,8 +970,12 @@ class OldNamesClickableTest(_Base):
         self.w.live_chk.setChecked(True)
         self.assertTrue(self.w.live_chk.isChecked())
 
-    def test_brute_button_without_input_only_warns(self):
+    def test_brute_button_without_input_is_disabled(self):
+        # UX planı Aşama 4: girdi boşken Tam Brute-Force devre dışı (eskiden yalnız uyarırdı)
+        self.assertFalse(self.w.brute_btn.isEnabled())
         self.w.brute_btn.click()
+        self.assertIsNone(getattr(self.w, "_brute_dlg", None))
+        self.w._run_brute()                         # doğrudan çağrı yine yalnız uyarır
         self.assertIn("Önce girdi", self.msg())
         self.assertIsNone(getattr(self.w, "_brute_dlg", None))
 

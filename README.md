@@ -9,7 +9,7 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- **94 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+- **95 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
   Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
@@ -21,7 +21,9 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   yanındaki **+** düğmesi ve sağ tık menüsü de ekler. Çocuk düğümün girdisi ebeveyninin
   çıktısıdır. Düğüme tıklayınca girdisi/parametreleri/çıktısı ortada yüklenir ve
   parametresi oradan düzenlenir; ↑ / ↓ taşır, ✕ Sil dalıyla birlikte siler. Hata veren
-  düğümün alt dalı çalışmaz ve çıktı kutusunda hata metni görünür. Reçete kalıcıdır.
+  düğümün alt dalı çalışmaz: hatalı adım ağaçta ⚠ ile, çalışmayan alt adımlar soluk
+  "(üst adım hatalı — çalışmadı)" notuyla görünür; hata metni ve ipucu Çıktı'nın altındaki
+  **hata bandında** çıkar ("Hatayı kopyala"). Reçete kalıcıdır.
 - **Girdi/çıktı istatistik satırı:** her kutunun altında karakter / harf / rakam /
   boşluk / satır / benzersiz karakter sayısı ve en sık karakter.
 - **★ Otomatik analiz (Magic):** girdiyi anahtarsız kodlama çözücülerinden (Base64/32/16/58/
@@ -49,15 +51,27 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   bit sırası ve matris okuma (satır / sütun / spiral ⟳ ⟲) seçeneklerinin hepsini deneyip
   en okunur adayları sıralar; "Manuel" mod tek ayarı uygular.
 - **Genel anahtar:** kutu işaretli ve metin boş değilse anahtar/parola alanı olan her
-  araca ve reçete düğümüne (yeni eklenenler dahil) yazılır: klasik anahtarlı şifreler
-  (Vigenère, Beaufort, Autokey, Gronsfeld, Bifid, Trifid, Playfair, Polybius, ADFGVX,
-  Sütun transpozisyonu, Basit yerine koyma, Straddling checkerboard), XOR ve AND/OR,
-  HMAC, AES/DES/3DES/Blowfish/CAST5/RC4/ChaCha20/Salsa20 anahtarı ve OpenSSL AES
-  parolası. **Gitmediği alanlar:** Four-square (Anahtar 1 / Anahtar 2), Hill (anahtar
+  araca ve reçete adımına **bağ** ile gider: bağlı alan salt okunur olur ve genel anahtarı
+  gösterir, alanın yanındaki 🔗 düğmesi bağı çözer (o araç / adım kendi anahtarını kullanır;
+  araç seçimi kalıcıdır). Genel anahtar adımın kayıtlı anahtarının üzerine YAZILMAZ: bağ
+  çözülünce ya da kutu kapatılınca adım kendi değerine döner. Araç çubuğundaki not bu
+  aracın hangi alanına gittiğini söyler; genel anahtarı kullanan reçete adımları
+  "(genel)" ile işaretlenir. Gittiği alanlar: klasik anahtarlı şifreler (Vigenère,
+  Beaufort, Autokey, Gronsfeld, Bifid, Trifid, Playfair, Polybius, ADFGVX, Sütun
+  transpozisyonu, Basit yerine koyma, Straddling checkerboard, **Four-square Anahtar 1**),
+  XOR ve AND/OR, HMAC, AES/DES/3DES/Blowfish/CAST5/RC4/ChaCha20/Salsa20 anahtarı ve
+  OpenSSL AES parolası. **Gitmediği alanlar:** Four-square Anahtar 2, Hill (anahtar
   matris) ve RSA (PEM anahtar) — bunlar elle girilir.
+- **Parametre paneli:** seçime göre etkisiz kalan alanlar gizlenir ("8 ayar bu seçimde
+  etkisiz olduğu için gizli — Mod: Manuel ile açılır"); hatalı alan işaretlenir.
+- **Çıktıda arama ve seçim:** Ctrl+F arama çubuğunu açar (F3 / Shift+F3 sonraki /
+  önceki); **Satır kaydır** (Görünüm) kalıcıdır. Çıktıda metin seçiliyken Kopyala,
+  Pano'ya ve Girdiye taşı yalnız seçimle çalışır ("Seçimi kopyala"…).
 - **📌 Pano:** girdiden/çıktıdan seçili metni "📌 Panoya" ya da sürükle-bırak ile
   biriktirin, yanına not alın; "↦ Girdiye" ve "↦ Gen.anahtar" ile geri kullanın. Diske
   kaydolur.
+- **Sabit metin** aracı: girdiden bağımsız, yazılan metni döndürür (reçetede bir ara
+  sonucu sabitlemek için).
 - Girdi kısayolları (BÜYÜK/küçük harf, boşluk sil; Ctrl+Z ile geri alınır), parametre
   sıfırlama, pencere/oturum durumunun kalıcılığı (bkz. *Gizlilik / kalıcı veri*) ve
   GitHub'dan **güncelleme denetimi**.
@@ -105,14 +119,22 @@ ve kapalı güncelleme denetimi kullanır; gerçek ayarlarınıza ve panonuza do
 
 ## Kullanım
 
-1. Soldaki ağaçtan (ya da arama kutusundan) bir araç seçin. Üstteki araç çubuğunda Çalıştır (Ctrl+Enter), Canlı, genel anahtar, Tam Brute-Force ve Pano durur; **Görünüm** menüsünden Pano (F9) gizlenir, araç listesi (F7) daraltılır, yerleşim sıfırlanır.
+1. Soldaki ağaçtan (ya da arama kutusundan) bir araç seçin. Üstteki araç çubuğunda Çalıştır (Ctrl+Enter), Yazarken çalıştır, genel anahtar, Tam Brute-Force ve Pano durur. Menüler: **Araç, Düzen, Reçete, Görünüm, Yardım**; **Görünüm** menüsünden Pano (F9) gizlenir, araç listesi (F7) daraltılır, satır kaydırma açılır/kapanır, yerleşim sıfırlanır.
 2. Üstteki **Girdi** kutusuna metni yazın.
 3. Ortadaki **Parametreler** paneli o araca özel alanları gösterir.
 4. **▶ Çalıştır** (veya Ctrl+Enter) ile sonucu **Çıktı** kutusunda görün.
 5. **⇅ Çıktıyı girdiye taşı** ile araçları elle zincirleyebilir ya da kalıcı bir zincir
    için **Reçete / işlem ağacı**'nı kullanabilirsiniz.
-6. Araç seçimi ve parametre değişimi her zaman yeniden çalıştırır; **Canlı** kutusu
-   işaretliyse girdi metni değiştikçe de çalışır.
+6. Araç seçimi ve parametre değişimi her zaman yeniden çalıştırır; **Yazarken çalıştır**
+   (Ctrl+L) açıksa girdi metni değiştikçe de çalışır. Kapalıyken girdi değişince Çıktı
+   başlığında "güncel değil — Ctrl+Enter" rozeti çıkar; durum çubuğu iki modu da gösterir.
+7. Hata olunca çıktı boş kalır, hata metni ve ipucu Çıktı'nın altındaki bantta görünür.
+
+**Klavye kısayolları:** Ctrl+Enter çalıştır · Ctrl+Shift+Enter aracı reçeteye ekle ·
+Ctrl+L Yazarken çalıştır · Ctrl+B Tam Brute-Force · Ctrl+K araç ara · Ctrl+G genel anahtar ·
+Ctrl+F çıktıda ara · Ctrl+Shift+G çıktıyı girdiye taşı · Ctrl+Shift+P Pano'ya ·
+Ctrl+Shift+C çıktıyı kopyala · F7 araç listesi · F9 Pano · Esc aramayı temizle / adım
+modundan çık. Reçete ağacında: Del adımı sil, Alt+↑ / Alt+↓ taşı.
 
 ## Kapsanan araçlar
 
@@ -161,7 +183,7 @@ saklar. Anahtar/parola alanları maskelenmez ve kalıcılıktan hariç tutulmaz;
 
 | Ne | Nerede |
 |---|---|
-| Pencere/bölme durumu, Canlı ve genel anahtar kutusu, **genel anahtar metni**, son araç ve **son aracın parametreleri** (anahtar/parola dahil), seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
+| Pencere/bölme durumu, Yazarken çalıştır ve genel anahtar kutusu, genel anahtar bağı çözülmüş araçlar, satır kaydırma, **genel anahtar metni**, son araç ve **son aracın parametreleri** (anahtar/parola dahil), seçili reçete düğümü, **girdi ve çıktı metni**, **reçete ağacı** (her düğümün tüm parametreleri: AES/HMAC anahtarı, OpenSSL parolası, RSA PEM dahil), GSMG favorileri | Windows kayıt defteri: `HKCU\Software\CryptoToolbox\CryptoToolbox` |
 | Pano maddeleri ve notları | `%USERPROFILE%\.crypto_toolbox\pinboard.json` (bozuk dosya bulunursa aynı klasörde `pinboard.json.bak` / zaman damgalı `.bak` yedeği bırakılır; "Panoyu boşalt…" da silmeden önce aynı yedeği alır) |
 | İlk açılışta (v1.27.0 ve sonrası) bir kez alınan ayar yedeği — yukarıdaki kayıt defteri değerlerinin kopyası, anahtar/parola içerebilir | `%USERPROFILE%\.crypto_toolbox\settings_backup.json` (taşınabilir kipte o klasörde; silinmesi güvenlidir) |
 | Beklenmeyen hata dökümleri (girdi/anahtar parçaları içerebilir) | `%USERPROFILE%\.crypto_toolbox\error.log` (1 MB'ı aşınca `error.log.old`) |
@@ -217,6 +239,13 @@ Taşınabilir kipte yalnız `CRYPTO_TOOLBOX_HOME` klasöründeki dosyaları silm
 - **Mors / A1Z26 / Süzme / Büyük-küçük harf:** Mors Encode kelimeler arasına ` / `
   koyar; A1Z26 Encode yalnız A–Z kodlar; Süzme'de offset ≥ N artık mod alınmaz; "Cümle"
   her cümlenin ilk harfini büyütür.
+- **Genel anahtar (v1.28.0):** artık adımların kayıtlı anahtarına yazılmaz, bağla
+  uygulanır. v1.28.0'da genel anahtara bağlı eklenen adımlar eski bir sürümde açılırsa
+  kendi kayıtlı (varsayılan) anahtarlarıyla çalışır. v1.27.0 ve öncesinde kaydedilmiş
+  adımlar bağsız açılır, yani eski sonuçlarını verir. Four-square'in Anahtar 1 alanı
+  artık genel anahtarı alır.
+- **Hata çıktısı:** hata artık "[HATA] …" metni olarak Çıktı'ya yazılmaz; çıktı boş kalır,
+  hata bantta görünür.
 - Kayıtlı parametreler açılışta parametre türüne zorlanır ve alan aralığına kırpılır;
   artık var olmayan araçların düğümleri atlanır.
 

@@ -102,7 +102,8 @@ class ShortWindowTest(unittest.TestCase):
         self.addCleanup(_env.close_window, self.w)
 
     def boxes(self):
-        return [self.w.io_split.widget(i) for i in range(3)]
+        # UX planı Aşama 5: io_split iki bölme (Girdi | Parametreler + Çıktı); bölümler aynı
+        return [self.w.in_box, self.w.param_box, self.w.out_box]
 
     def test_1000x650_boxes_keep_their_minimum(self):
         self.open((1000, 650))
@@ -118,14 +119,17 @@ class ShortWindowTest(unittest.TestCase):
                                      "açıklama en çok iki satır")
                 self.assertEqual(self.w.op_desc.toolTip(), self.w.current_op.description or "")
 
-    def test_wide_window_gives_parameters_previous_height(self):
+    def test_wide_window_gives_parameters_content_height(self):
+        # UX planı Aşama 5: Parametreler sabit yükseklik (190) yerine içerik kadar yer alır
         for size in ((1280, 800), (1680, 1040)):
             with self.subTest(size=size):
                 self.open(size)
                 self.w._select_tool_by_name("Vigenère")
                 _env.pump(100)
-                self.assertLessEqual(abs(self.boxes()[1].height() - self.w._PARAM_BOX_H), 6,
-                                     [b.height() for b in self.boxes()])
+                sc = self.w.param_scroll
+                self.assertEqual(sc.height(), min(sc.content_height(), sc.cap()),
+                                 [b.height() for b in self.boxes()])
+                self.assertFalse(sc.verticalScrollBar().isVisible())
 
 
 @unittest.skipUnless(_env.REAL, "yalnız gerçek 'windows' platformunda (tests/test_real_platform.py çalıştırır)")

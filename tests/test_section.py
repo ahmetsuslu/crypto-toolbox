@@ -366,7 +366,7 @@ class ErrorBandTest(unittest.TestCase):
     def test_copy_button_copies_full_text(self):
         long = "uzun " * 2000
         self.band.show_error(long, "ipucu")
-        self.assertEqual(self.band.copy_btn.text(), "Kopyala")
+        self.assertEqual(self.band.copy_btn.text(), "Hatayı kopyala")
 
         class Clip:
             text = None

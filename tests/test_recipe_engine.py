@@ -103,10 +103,10 @@ class GoldenAgainstMainWindowTest(unittest.TestCase):
         st = w._run_recipe(rich_node=rich_node)
         return w.recipe, st
 
-    def engine_run(self, data, src, rich_node_path=None):
+    def engine_run(self, data, src, rich_node_path=None, error_as_result=True):
         roots = eng.deserialize(json.loads(json.dumps(data)), REG)
         rich_node = eng.node_at(roots, rich_node_path) if rich_node_path else None
-        st = eng.run_tree(roots, src, rich_node=rich_node)
+        st = eng.run_tree(roots, src, rich_node=rich_node, error_as_result=error_as_result)
         return roots, st
 
     def test_num_range_matches_param_panel(self):
@@ -151,13 +151,17 @@ class GoldenAgainstMainWindowTest(unittest.TestCase):
         for name, data, src in SCENARIOS:
             with self.subTest(name):
                 wroots, _ = self.window_run(data, src)
-                eroots, _ = self.engine_run(data, src)
+                # Pencere hatayı sonuç metnine değil hata bandına yazar (error_as_result=False).
+                eroots, _ = self.engine_run(data, src, error_as_result=False)
                 self.assertEqual(shape(eroots), shape(wroots))
+                self.assertEqual([n["error_text"] for n in eng.walk(eroots)],
+                                 [n["error_text"] for n in eng.walk(wroots)])
                 self.assertEqual(eng.serialize(eroots), self.w._serialize_recipe())
                 self.assertEqual(json.dumps(eng.serialize(eroots), ensure_ascii=False),
                                  json.dumps(self.w._serialize_recipe(), ensure_ascii=False))
                 # aynı JSON + kaynak → ikinci çalıştırmada da aynı sonuçlar
-                again, _ = self.engine_run(json.loads(json.dumps(eng.serialize(eroots))), src)
+                again, _ = self.engine_run(json.loads(json.dumps(eng.serialize(eroots))), src,
+                                           error_as_result=False)
                 self.assertEqual(shape(again), shape(eroots))
 
     def test_error_scenario_details(self):
