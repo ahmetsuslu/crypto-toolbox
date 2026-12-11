@@ -13,11 +13,22 @@ from PySide6.QtCore import Qt, QThread, Signal
 _LIVE = set()
 
 
+def _responsive_switching():
+    """Arka plan araması CPU'yu sürekli kullanır; Python'un iş parçacıkları arasında GIL'i
+    devretme aralığı (varsayılan 5 ms) ana iş parçacığının (arayüz) sırasını geciktirir. Aralık
+    2 ms'ye indirilir: arayüz olaylarına daha sık sıra gelir (ek yük ihmal edilebilir)."""
+    import sys
+    if sys.getswitchinterval() > 0.002:
+        sys.setswitchinterval(0.002)
+
+
 def _warm_up():
     """Tembel doldurulan modül tablolarını ANA iş parçacığında bir kez kurar (işçi ile reçete
     aynı anda ilk kez doldurmaya çalışmasın): çözücü → araç eşlemesi, puan tabloları."""
     from core.ops import analysis
     analysis._decoder_ops()
+    analysis._cheap_ops()
+    analysis._leaf_ops()
     from core.ops import scoring  # noqa: F401  (dörtlü tabloları içe aktarmada kurulur)
 
 
@@ -30,6 +41,7 @@ class MagicWorker(QThread):
     def __init__(self, gen, op, text, values, parent=None):
         super().__init__(parent)
         _warm_up()
+        _responsive_switching()
         self.gen = gen
         self.op = op
         self.text = text

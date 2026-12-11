@@ -435,7 +435,7 @@ class DecompressOp(Operation):
     description = ("gzip / zlib / bz2 / ham deflate ile sıkıştırılmış baytları açar. Girdi çoğu "
                    "zaman Base64 ya da Hex metindir (sıkıştırılmış veri ikilidir); 'Otomatik' "
                    "dört biçimi sırayla dener.")
-    MODES = ["Otomatik", "gzip", "zlib", "bz2", "deflate (ham)"]
+    MODES = ["Otomatik", "gzip", "zlib", "bz2", "xz", "deflate (ham)"]
 
     def params(self):
         return [Param("in_fmt", "Giriş formatı", "choice", default="Base64", choices=BYTE_INPUT_FORMATS,
@@ -447,13 +447,14 @@ class DecompressOp(Operation):
     def _open(raw, mode):
         import bz2
         import gzip
+        import lzma
         import zlib
         funcs = {"gzip": gzip.decompress, "zlib": zlib.decompress, "bz2": bz2.decompress,
-                 "deflate (ham)": lambda b: zlib.decompress(b, -15)}
+                 "xz": lzma.decompress, "deflate (ham)": lambda b: zlib.decompress(b, -15)}
         if mode != "Otomatik":
             return funcs[mode](raw)
         last = None
-        for name in ("gzip", "zlib", "bz2", "deflate (ham)"):
+        for name in ("gzip", "zlib", "bz2", "xz", "deflate (ham)"):
             try:
                 return funcs[name](raw)
             except Exception as ex:      # sıradaki biçim denenir

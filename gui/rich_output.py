@@ -80,6 +80,8 @@ class RichOutput(QTextEdit):
     pin_as_key = Signal(str, str)
     #: Adayı araca gönder: (adımlar, girdi, araç adı)
     send_to_tool = Signal(list, str, str)
+    #: Bilinen biçimi çöz: (blok metni, araç adı, araç değerleri)
+    solve_format = Signal(str, str, dict)
     #: Uygulanabilir adayın "[Uygula]" belirteci / "Bu ayarı uygula": adayın ayar sözlüğü
     apply_requested = Signal(dict)
 
@@ -382,6 +384,7 @@ class RichOutput(QTextEdit):
             menu.addAction("Pano'ya ekle", lambda: self.pin_requested.emit(result, note))
             menu.addAction("Reçete olarak aç", lambda: self.open_as_recipe.emit(steps, inp))
             menu.addAction("Akışı göster", lambda: self.flow_requested.emit(steps, inp))
+            self._add_format_actions(menu, result)
             if self._magic is not None and self._brute is None:
                 menu.addSeparator()
                 menu.addAction("Bu adaydan Magic'e devam et",
@@ -397,6 +400,25 @@ class RichOutput(QTextEdit):
         menu.addSeparator()
         self._add_standard(menu)
         return menu
+
+    def _add_format_actions(self, menu, result):
+        """Sonuç (ya da içindeki blok) bilinen bir biçimse: 'Bu biçimi çöz: …' eylemleri.
+        Bu uygulamada çözücüsü olmayan biçim etkisiz eylem olarak dış aracı söyler."""
+        from core.ops.signatures import detect, next_stage_blocks
+        sigs = detect(result) or next_stage_blocks(result)
+        if not sigs:
+            return
+        menu.addSeparator()
+        for sig in sigs[:6]:
+            if sig.get("tool"):
+                tool, values = sig["tool"]
+                block = sig["text"].strip()
+                menu.addAction(f"Bu biçimi çöz: {sig['name']}",
+                               lambda b=block, t=tool, v=dict(values): self.solve_format.emit(b, t, v))
+            else:
+                ext = sig.get("external") or "dış araç"
+                act = menu.addAction(f"{sig['name']}: bu uygulamada çözücü yok ({ext})")
+                act.setEnabled(False)
 
     def _report_menu(self) -> QMenu:
         """Zengin görünümde aday dışındaki yerin menüsü: standart eylemler + tüm rapor."""
@@ -597,10 +619,15 @@ class RichOutput(QTextEdit):
             from core.ops.analysis import magic_key_label
             top = st.get("top")
             items = st["ranked"] if top is None else st["ranked"][:top]
+            from core.ops.analysis import next_stage_label
             parts = st.get("score_parts") or {}
+            nxt = st.get("next_stage") or {}
             for score, steps in items:
                 self._render_candidate(score, steps, magic_key_label(steps) or None,
                                        parts.get(steps[-1][2]) if steps else None)
+                if steps and steps[-1][2] in nxt:
+                    self._w("      ⤷ sonraki aşama: " + next_stage_label(nxt[steps[-1][2]]) + "\n",
+                            _fmt("note"))
 
         other = st.get("other") or []
         if other:

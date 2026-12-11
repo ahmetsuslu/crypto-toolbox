@@ -9,7 +9,7 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- **98 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+- **99 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
   Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
@@ -77,6 +77,23 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
     seçilen araç son adımın altına eklenir).
   - **Reçetede:** Magic düğümü düğüm bütçesiyle çalışır (sonuç makine yükünden bağımsız) ve
     aynı girdi + ayar için önbellekten döner.
+- **Bilinen biçim imzaları (v1.31):** girdi ya da bir ara çıktı literatürde imzası bilinen bir
+  biçimse (ör. `U2FsdGVkX1…` = OpenSSL/CryptoJS `Salted__`, PGP/age armor, Fernet, JWT/JWE,
+  Ansible Vault, BIP38 `6P…`, Electrum `BIE1`, ZIP/7z/RAR, gzip/zlib/bzip2/xz, bcrypt/Argon2
+  özetleri) Magic profili adını, ima ettiği şifre/KDF'yi ve gerekeni yazar ("Biçim: …").
+  - **Sonraki aşama:** çözülen bir adayın içinde başka bir şifreli blok, sıkıştırılmış veri ya da
+    ödül (WIF, xprv, 64 hex) varsa aday "⤷ sonraki aşama: …" satırını alır; şifreli blok için
+    puana küçük bir katkı eklenir (zincirin sonu bulunduysa katkı kalkar).
+  - **Blok çıkar:** gömülü blok yeni **Blok çıkar (bilinen biçim)** aracıyla ayrı bir ara sonuç
+    olur. Magic, çözdüğü bir katmanın içindeki şifreli bloğu çıkarıp anahtar havuzuyla (anahtar
+    alanı + işaretli Pano maddeleri) bir kez daha dener; Tam Brute-Force'ta "Gömülü bloklar"
+    ailesi aynı işi her derinlikte yapar.
+  - **Bu biçimi çöz:** adayın sağ tık menüsünde bilinen biçim için çözen araç parametreleri
+    dolu olarak açılır; bu uygulamada çözücüsü olmayan biçimler (PGP, age, BIP38…) için dış
+    araç önerilir.
+  - **OpenSSL:** "OpenSSL AES (enc -pass)" aracı artık `-pbkdf2 [-iter N]` ile üretilmiş veriyi
+    de açar; Magic ve Brute `Salted__` gördüklerinde EVP_BytesToKey(md5 — CryptoJS), (sha256) ve
+    PBKDF2-SHA256-10000 türetmelerini dener.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"
@@ -205,8 +222,9 @@ Ctrl+Z / Ctrl+Y geri al / yinele.
 - **Analiz:** Otomatik analiz (Magic), frekans, Index of Coincidence,
   Shannon entropisi, Caesar brute-force, İngilizce χ² skoru.
 - **Kodlama:** Base64/32/16/58/45, Base36, Base62, ASCII85/Base85/Z85, İkili, Sekizli,
-  Ondalık, URL, HTML, Quoted-Printable, Sıkıştırma aç (gzip/zlib/bz2/deflate), ROT13/47,
+  Ondalık, URL, HTML, Quoted-Printable, Sıkıştırma aç (gzip/zlib/bz2/xz/deflate), ROT13/47,
   Mors, Bacon, A1Z26.
+- **Dönüşüm (ek):** Blok çıkar (bilinen biçim) — metnin içindeki imzası bilinen bloğu çıkarır.
 - **Klasik:** Caesar, Atbash, Affine, Vigenère, Beaufort, Autokey, Gronsfeld,
   basit yerine koyma, Rail Fence, sütun transpozisyonu, Scytale, Polybius,
   Bifid, Trifid, ADFGVX, Playfair, Four-square, Hill, Straddling checkerboard.

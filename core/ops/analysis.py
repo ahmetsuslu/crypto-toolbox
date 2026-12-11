@@ -587,7 +587,8 @@ def _cheap_ops():
         from .encoding import (URLOp, HTMLEntityOp, QuotedPrintableOp, DecompressOp, Base36Op,
                                Base62Op)
         from .bitwise import ReverseOp
-        _CHEAP_OPS = {"url": URLOp(), "html": HTMLEntityOp(), "qp": QuotedPrintableOp(),
+        from .signatures import ExtractBlockOp
+        _CHEAP_OPS = {"blk": ExtractBlockOp(), "url": URLOp(), "html": HTMLEntityOp(), "qp": QuotedPrintableOp(),
                       "zip": DecompressOp(), "b36": Base36Op(), "b62": Base62Op(),
                       "rev": ReverseOp()}
     return _CHEAP_OPS
@@ -621,6 +622,11 @@ def _magic_cheap(text):
         if r and r != text:
             out.append((op.name, label, r, (op, kw, True)))
 
+    if MAGIC_SIGNATURES:
+        # Gömülü bilinen biçimde bloklar (ör. çözülen iletinin sonundaki sonraki OpenSSL bloğu)
+        from .signatures import next_stage_blocks
+        for i, sig in enumerate(next_stage_blocks(text), 1):
+            add("blk", f"blok={i}, biçim={sig['name']}", {"index": i})
     if _URL_ESC_RE.search(text):
         add("url", "—", {"direction": "Decode", "plus": False})
     if _HTML_ENT_RE.search(text):
@@ -921,6 +927,20 @@ def encodedness(text):
     return 0.0
 
 
+#: Bilinen biçim imzaları (core/ops/signatures.py): profilde biçim adı, adaylarda "sonraki aşama"
+#: rozeti ve puan katkısı, gömülü bloğu çıkaran genişleyen adım, iç içe şifreli katmanda anahtarlı
+#: katmanın bir kez daha denenmesi. False → v1.30 davranışı.
+MAGIC_SIGNATURES = True
+#: Sonraki aşama puan katkısı: yeni parola gerektiren şifreli blok / ödül (WIF, xprv, 64 hex)
+_NEXT_STAGE_BONUS = {"encrypted": 0.10, "result": 0.05}
+
+
+def _next_stage(text):
+    """Adayın içindeki sonraki aşama blokları: [(ad, tür, gereken)] (konum sırasıyla)."""
+    from .signatures import next_stage_blocks
+    return [(sig["name"], sig["kind"], sig.get("needs")) for sig in next_stage_blocks(text)]
+
+
 #: Magic anahtar kaynağı seçenekleri (Param 'key_sources')
 KEY_SOURCES_OFF = "Kapalı"
 KEY_SOURCES_FIELD = "Yalnız anahtar alanı"
@@ -1058,6 +1078,18 @@ def _resolve_specs(ranked):
 
 
 _DECODER_OPS = None
+_BLOCK_NAME = "Blok çıkar (bilinen biçim)"
+
+
+def _dec_block(t):
+    """Metnin içindeki ilk bilinen biçimde blok (Tam Brute-Force 'Gömülü bloklar' ailesi)."""
+    from .signatures import next_stage_blocks
+    blocks = next_stage_blocks(t)
+    if not blocks:
+        return None
+    # tek çıktı verilebildiği için şifreli blok (sonraki parola aşaması) öncelikli
+    enc = [b for b in blocks if b["kind"] == "encrypted"]
+    return (enc or blocks)[0]["text"].strip()
 
 
 def _decoder_ops():
@@ -1069,7 +1101,9 @@ def _decoder_ops():
         from .classical import AtbashOp, CaesarOp
         D = {"direction": "Decode"}
         a85 = Ascii85Op()
-        _DECODER_OPS = {
+        from .signatures import ExtractBlockOp
+        ops = {
+            _dec_block: None,       # aşağıda: ExtractBlockOp blok sırasına göre (bkz. _decoder_spec)
             _dec_b64: (Base64Op(), dict(D, urlsafe=False)),
             _dec_b64url: (Base64Op(), dict(D, urlsafe=True)),
             _dec_b32: (Base32Op(), D),
@@ -1092,6 +1126,8 @@ def _decoder_ops():
             _CAESAR_NAME: (CaesarOp(), D),
             "URL kodlama": (URLOp(), dict(D, plus=False)),
         }
+        ops[_dec_block] = (ExtractBlockOp(), {"index": 1})
+        _DECODER_OPS = ops          # tek atamayla: başka iş parçacığı yarım tablo görmez
     return _DECODER_OPS
 
 
@@ -1102,6 +1138,12 @@ def _decoder_spec(name, fn, src, out):
     if hit is None:
         return None
     op, kw = hit
+    if fn is _dec_block:
+        from .signatures import next_stage_blocks
+        for i, b in enumerate(next_stage_blocks(src), 1):
+            if b["text"].strip() == out:
+                kw = {"index": i}
+                break
     if name == _CAESAR_NAME:
         kw = dict(kw, shift=_caesar_shift_of(src, out))
     return (op, kw, False)
@@ -1209,6 +1251,10 @@ class AutoAnalyzeOp(Operation):
         if re.fullmatch(r"[\d\s,]+", s):
             klass.append("Ondalık sayı dizisi olabilir")
         profile.append("Karakter kümesi ipuçları: " + (", ".join(klass) if klass else "belirgin değil"))
+        if MAGIC_SIGNATURES:
+            from .signatures import detect as _detect_sig, describe as _describe_sig
+            for sig in _detect_sig(s):
+                profile.append("Biçim: " + _describe_sig(sig))
 
         c = Counter(data)
         h = -sum((v / len(data)) * math.log2(v / len(data)) for v in c.values()) + 0.0
@@ -1232,6 +1278,8 @@ class AutoAnalyzeOp(Operation):
             base_lang = _lang(_sample(s))
 
         meaning_of = {}     # metin → anlam puanı (anahtarlı katman en iyi düğümleri seçer)
+        next_stage = {}     # aday metni → [(biçim adı, tür, gereken)] (içindeki sonraki aşama)
+        bonus_of = {}       # aday metni → puana gerçekten eklenen sonraki aşama katkısı
 
         def record_v2(steps, text, is_shift=False, perm=False, rel_base=None):
             """Aday kaydı (v2): anlam puanı ≥ eşik → ranked, okunur ama altında → other.
@@ -1262,8 +1310,17 @@ class AutoAnalyzeOp(Operation):
             # Permütasyon çıktısı girdiyle aynı harfleri taşır: ancak dil puanı girdininkinden
             # belirgin iyiyse (+0.10) aday sayılır, yoksa "diğer okunur"a gider
             weak_perm = rel_base is not None and m < max(MEANING_MIN, rel_base + 0.10)
+            stage = _next_stage(text) if (MAGIC_SIGNATURES and not is_shift and not perm) else []
+            if stage:
+                next_stage[text] = stage
             if m >= MEANING_MIN and not short_shift and not weak_perm:
                 sc = magic_rank(rd, m, n)
+                kinds = {k for _n, k, _g in stage}
+                bonus = max((v for k, v in _NEXT_STAGE_BONUS.items() if k in kinds), default=0.0)
+                applied = min(1.0, sc + bonus) - sc
+                sc += applied
+                if applied:
+                    bonus_of[text] = applied
                 prev = best.get(text)
                 if prev is None or sc > prev[1]:
                     best[text] = (steps, sc)
@@ -1499,7 +1556,13 @@ class AutoAnalyzeOp(Operation):
             # aynı şifreye denktir ve düşük puanlı çöp kaydırmalar gerçek ara sonucu iterdi.
             ranked_nodes = sorted((n for n in expanded if n[0][-1][0] not in _SHIFTS),
                                   key=lambda st_t: (-meaning_of.get(st_t[1], 0.0), len(st_t[0])))
-            targets = [([], s)] + ranked_nodes[:top_n]
+            targets = [([], s)]
+            if MAGIC_SIGNATURES:
+                from .signatures import detect as _detect_sig
+                enc_nodes = [n for n in expanded
+                             if any(sg["kind"] == "encrypted" for sg in _detect_sig(n[1]))]
+                targets += enc_nodes
+            targets += [n for n in ranked_nodes if n not in targets][:top_n]
             key_pairs[1] = len(targets) * len(pool)
             ctx = _KeyedCtx()
             after = [(n, f) for n, f in DECODERS if n in _MAGIC_AFTER_KEYED]
@@ -1519,6 +1582,41 @@ class AutoAnalyzeOp(Operation):
                     stop_reason = "time"
                     return False
                 return True
+
+            def _nested_keyed(r, ksteps, nodes):
+                """Çözülen katmanın İÇİNDEKİ şifreli blok (ör. iletinin sonundaki sonraki
+                'U2FsdGVkX1…'): blok çıkarılır ve anahtar havuzu bir kez daha denenir. Zincir
+                'anahtarlı → Blok çıkar → anahtarlı' ile sınırlıdır (daha derini Tam Brute-Force)."""
+                from .signatures import next_stage_blocks, ExtractBlockOp
+                blk_op = _cheap_ops()["blk"]
+                for bi, sig in enumerate(next_stage_blocks(r), 1):
+                    if sig["kind"] != "encrypted":
+                        continue
+                    btxt = sig["text"].strip()
+                    bkw = {"index": bi}
+                    bstep = _make_step(blk_op.name, f"blok={bi}, biçim={sig['name']}", btxt,
+                                       (blk_op, bkw, True) if specs else None, r, spec_cache)
+                    bsteps = ksteps + [bstep]
+                    record(bsteps, btxt)
+                    bforms = _byte_forms(btxt)
+                    for key2, ksrc2, klab2 in pool:
+                        if not budget_left() or nodes >= max_nodes:
+                            return nodes
+                        for nm2, params2, r3, spec2 in _keyed_candidates(
+                                btxt, key2, ctx, MAGIC_KEYED_FAMILIES, bforms, poll_long, origin=True):
+                            nodes += 1
+                            if not r3 or r3 == btxt or r3 in seen or _key_echo(r3, key2):
+                                continue
+                            if (r3.count("\ufffd") > 0.05 * len(r3)
+                                    and _mixed_meaning(r3) < MEANING_MIN):
+                                continue
+                            if spec2 is not None:
+                                spec2 = (spec2[0], spec2[1], spec2[2],
+                                         dict(spec2[3] or {}, key_source=ksrc2, key_label=klab2))
+                            if not specs:
+                                spec2 = None
+                            record(bsteps + [_make_step(nm2, params2, r3, spec2, btxt, spec_cache)], r3)
+                return nodes
 
             for steps0, text0 in targets:
                 forms = _byte_forms(text0)
@@ -1547,6 +1645,8 @@ class AutoAnalyzeOp(Operation):
                         kstep = _make_step(nm, params, r, spec, text0, spec_cache)
                         ksteps = steps0 + [kstep]
                         record(ksteps, r)
+                        if MAGIC_SIGNATURES and len(steps0) < 4:
+                            nodes = _nested_keyed(r, ksteps, nodes)
                         # Anahtarlı çıktıdan sonra yalnız ucuz çözücülerden bir tur (art arda iki
                         # anahtarlı adım yok; çift anahtarlı zincirler Tam Brute-Force'tadır)
                         if _printable_ratio(r) < 0.6:
@@ -1582,6 +1682,14 @@ class AutoAnalyzeOp(Operation):
             profile.append(f"⚠ Arama bütçesi doldu ({nodes} düğüm){left}; derinlik tam "
                            f"taranamadı — süreyi/derinliği artırabilirsiniz.")
 
+        if next_stage:
+            # Sonraki aşaması başka bir adayda zaten çözülmüş ara katman puan katkısını kaybeder:
+            # zincirin sonu (daha derin çözüm) ara katmanın önüne geçsin
+            inner = {st_[2] for _t, (steps_, _sc) in best.items() for st_ in steps_[:-1]}
+            for txt in list(best):
+                if txt in inner and bonus_of.get(txt):
+                    steps_, sc_ = best[txt]
+                    best[txt] = (steps_, max(0.0, sc_ - bonus_of[txt]))
         ranked = sorted([(sc, steps) for _txt, (steps, sc) in best.items()],
                         key=lambda x: (-x[0], len(x[1])))
         other_ranked = sorted([(sc, steps) for _txt, (steps, sc) in other.items()],
@@ -1600,6 +1708,9 @@ class AutoAnalyzeOp(Operation):
         if v2:
             from .scoring import score_parts as _parts
             st["other"] = other_ranked
+            if next_stage:
+                st["next_stage"] = {t: v for t, v in next_stage.items()
+                                    if t in best or t in other}
             # puan dökümü (yalnız ranked adaylar için; anahtar = son çıktı metni)
             st["score_parts"] = {steps[-1][2]: _parts(steps[-1][2]) for _sc, steps in ranked}
         return st
@@ -1615,11 +1726,14 @@ class AutoAnalyzeOp(Operation):
         if not st["ranked"]:
             out.append("(anlamlı bir kod çözme bulunamadı)")
         else:
+            nxt = st.get("next_stage") or {}
             for score, steps in st["ranked"]:
                 final = steps[-1][2]
                 kl = magic_key_label(steps)
                 out.append(f"[{score*100:5.1f}%] {_short(final)}"
                            + (f"   [anahtar: {kl}]" if kl else ""))
+                if final in nxt:
+                    out.append("      ⤷ sonraki aşama: " + next_stage_label(nxt[final]))
                 for i, (algo, params, res, *_rest) in enumerate(steps, 1):
                     pstr = f" [{params}]" if params and params != "—" else ""
                     out.append(f"      {i}. {algo}{pstr} → {_short(res)}")
@@ -1639,6 +1753,14 @@ class AutoAnalyzeOp(Operation):
 
 
 _KEY_SOURCE_LABEL = {"global": "genel anahtar", "field": "anahtar alanı"}
+
+
+def next_stage_label(stage):
+    """'OpenSSL enc / CryptoJS (Salted__) — parola gerekli; gzip' gibi tek satır."""
+    parts = []
+    for name, kind, needs in stage:
+        parts.append(f"{name} — {needs} gerekli" if needs else name)
+    return "; ".join(parts)
 
 
 def magic_key_label(steps):
@@ -1707,6 +1829,7 @@ BRUTE_FAMILIES = [
     ("xor", "XOR (ham + hash-türetilmiş)"),
     ("aes", "AES (ham/hash anahtar, ECB/CBC)"),
     ("openssl", "OpenSSL AES (parola=sha256hex, EVP_BytesToKey)"),
+    ("embedded", "Gömülü bloklar (bilinen biçim)"),
 ]
 
 
@@ -1938,7 +2061,42 @@ def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin
                                 osl.run(text, kw), (osl, kw, True, tag(dv))))
                 except Exception:
                     pass
+        # 'Salted__' başlığı görülen metinde diğer yaygın anahtar türetmeleri de denenir
+        # (aynı başlığı üretirler): CryptoJS / OpenSSL < 1.1.0 → EVP_BytesToKey(md5);
+        # openssl enc -pbkdf2 → PBKDF2-HMAC-SHA256, 10000 tekrar (varsayılan)
+        salted = _salted_format(text) if OPENSSL_EXTRA_KDF else None
+        if salted:
+            for pw_label, pw, dv in ((f"sha256hex({ks})", digs["sha256"], "sha256hex"), (ks, key, "raw")):
+                for md, kdf, klabel in (("md5", "EVP_BytesToKey", "md5"),
+                                        ("sha256", "PBKDF2", "pbkdf2-10000")):
+                    if poll is not None and poll():
+                        return out
+                    kw = {"direction": "Decrypt", "password": pw, "cipher": "aes-256-cbc",
+                          "md": md, "kdf": kdf, "iter": 10000, "in_fmt": salted,
+                          "out_fmt": "UTF-8"}
+                    try:
+                        out.append(("OpenSSL AES (enc -pass)",
+                                    f"parola={pw_label}, {salted}, kdf={klabel}",
+                                    osl.run(text, dict(kw, strict_pad=True)),
+                                    (osl, dict(kw, strict_pad=True), True, tag(dv))))
+                    except Exception:
+                        pass
     return out
+
+
+#: 'Salted__' kabında EVP_BytesToKey(sha256) dışındaki yaygın türetmeler de denensin mi (md5 —
+#: CryptoJS / OpenSSL < 1.1.0 —, PBKDF2-SHA256-10000). Magic ve Tam Brute-Force ortak.
+OPENSSL_EXTRA_KDF = True
+
+
+def _salted_format(text):
+    """Metin OpenSSL/CryptoJS 'Salted__' kabı mı: 'Base64' / 'Hex' / None."""
+    t = "".join(text.split())
+    if t.startswith("U2FsdGVkX1"):
+        return "Base64"
+    if t.lower().startswith("53616c7465645f5f"):
+        return "Hex"
+    return None
 
 
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
@@ -2039,6 +2197,8 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     if on("shifts"):
         brute_keyless += [(n, _caesar_dec if f is _dec_caesar else f)
                           for n, f in DECODERS if n in _SHIFTS]
+    if on("embedded"):
+        brute_keyless.append((_BLOCK_NAME, _dec_block))
     any_keyed = any(on(k) for k in ("classical", "straddling", "xor", "aes", "openssl"))
     def keyed_results(text, key, forms=(), poll=None):
         """Bir metne bir anahtarla uygulanabilecek tüm (seçili) anahtarlı şifreler

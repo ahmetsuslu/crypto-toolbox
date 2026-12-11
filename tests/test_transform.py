@@ -754,7 +754,7 @@ class ConstantTextTest(unittest.TestCase):
         self.assertIsNotNone(op)
         self.assertIn(op, reg.by_category("Metin düzenleme"))
         self.assertEqual(op.run("girdi", {"text": "sabit"}), "sabit")
-        self.assertEqual(len(reg.all()), 98)   # v1.30: Sıkıştırma aç, Base36, Base62
+        self.assertEqual(len(reg.all()), 99)   # v1.30: Sıkıştırma aç, Base36, Base62; v1.31: Blok çıkar
 
 
 if __name__ == "__main__":

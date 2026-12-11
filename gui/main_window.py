@@ -3028,6 +3028,7 @@ class MainWindow(QMainWindow):
         out.make_global_key.connect(self._set_global_key_from_pin)
         out.pin_as_key.connect(self._pin_candidate_as_key)
         out.send_to_tool.connect(self._send_candidate_to_tool)
+        out.solve_format.connect(self._solve_format)
         out.tool_provider = self._magic_tools
         out.apply_requested.connect(self._apply_candidate)
         out.candidate_selected.connect(self._refresh_actions)
@@ -3229,6 +3230,24 @@ class MainWindow(QMainWindow):
         if self.recipe is before:
             return                          # kullanıcı vazgeçti
         self._add_to_recipe(tool, as_child=True)
+
+    def _solve_format(self, block, tool, values):
+        """'Bu biçimi çöz': blok girdiye yazılır, çözen araç seçilir ve biçimin parametreleri
+        doldurulur (parola alanı aracın bağına göre genel anahtardan gelir)."""
+        op = self.registry.get(tool)
+        if op is None:
+            self._say(f"Araç bulunamadı: {tool}", "warn")
+            return
+        self._select_tool_by_name(tool)      # reçete adımındaysa tek-araç kipine geçer
+        if isinstance(self.current_step, dict):
+            self._say("Önce tek-araç kipine geçin (Bu biçimi çöz reçete adımında kullanılamaz)", "warn")
+            return
+        self._send_text_to_input(block)
+        vals = dict(self.params.values())
+        vals.update(self._compatible_values(op, values))
+        self.params.set_values(vals)
+        self._after_param_edit()
+        self._say(f"Biçim: {tool} seçildi — parola/anahtarı girip çalıştırın")
 
     def _magic_tools(self):
         """"Araca gönder" listesi: favoriler, yoksa sık kullanılan kodlama/klasik araçlar."""

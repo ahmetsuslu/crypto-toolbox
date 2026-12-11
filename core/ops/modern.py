@@ -460,13 +460,21 @@ def _evp_bytes_to_key(password, salt, md_name, key_len, iv_len):
     return d[:key_len], d[key_len:key_len + iv_len]
 
 
+def _openssl_key_iv(pw, salt, md, key_len, p):
+    """openssl enc anahtar + IV: EVP_BytesToKey (iter=1) ya da -pbkdf2 (PBKDF2-HMAC-md, iter)."""
+    if p.get("kdf", "EVP_BytesToKey") == "PBKDF2":
+        dk = hashlib.pbkdf2_hmac(md, pw, salt, max(1, int(p.get("iter", 10000))), key_len + 16)
+        return dk[:key_len], dk[key_len:]
+    return _evp_bytes_to_key(pw, salt, md, key_len, 16)
+
+
 class OpenSSLAESOp(Operation):
     name = "OpenSSL AES (enc -pass)"
     category = "Modern şifreler"
     description = ("openssl enc -aes-256-cbc -md sha256 -pass pass:PAROLA ile uyumlu. "
                    "'Salted__' başlığı + EVP_BytesToKey ile paroladan anahtar+IV türetir. "
                    "GSMG zarfları için: parola = sha256hex(cevap). "
-                   "Yalnız EVP_BytesToKey (iter=1): -pbkdf2 / -iter ile üretilmiş veri desteklenmez. "
+                   "Anahtar türetme: EVP_BytesToKey (iter=1, varsayılan) ya da -pbkdf2 / -iter N. "
                    "Encrypt çıktısı tek satır Base64'tür; openssl ile açarken -a -A kullanın.")
     #: Kayıtta bulunmayan parametreler için eski davranış değerleri (bkz. STRICT)
     legacy_defaults = _LEGACY_DEFAULTS
@@ -483,6 +491,14 @@ class OpenSSLAESOp(Operation):
                       choices=["aes-256-cbc", "aes-192-cbc", "aes-128-cbc"]),
                 Param("md", "KDF özeti (-md)", "choice", default="sha256",
                       choices=["sha256", "md5", "sha1", "sha512"]),
+                Param("kdf", "Anahtar türetme", "choice", default="EVP_BytesToKey",
+                      choices=["EVP_BytesToKey", "PBKDF2"],
+                      help="EVP_BytesToKey: openssl enc'in varsayılanı (CryptoJS de bunu md5 ile "
+                           "kullanır). PBKDF2: openssl enc -pbkdf2 [-iter N]."),
+                Param("iter", "PBKDF2 tekrar sayısı (-iter)", "int", default=10000, minimum=1,
+                      maximum=10_000_000,
+                      help="Yalnız 'Anahtar türetme: PBKDF2' iken kullanılır. openssl enc -pbkdf2 "
+                           "varsayılanı 10000."),
                 STRICT,
                 Param("in_fmt", "Giriş formatı", "choice", default="Base64", choices=["Base64", "Hex"],
                       help="Şifreli metnin formatı (Decrypt girdisi). Encrypt'te etkisizdir: "
@@ -512,7 +528,7 @@ class OpenSSLAESOp(Operation):
                 salt, ct = raw[8:16], raw[16:]
             else:
                 salt, ct = b"", raw
-            key, iv = _evp_bytes_to_key(pw, salt, md, key_len, 16)
+            key, iv = _openssl_key_iv(pw, salt, md, key_len, p)
             if not ct or len(ct) % 16:
                 raise ValueError("Şifreli metin blok boyunun katı değil (çözme için)")
             pt = AES.new(key, AES.MODE_CBC, iv).decrypt(ct)
@@ -528,7 +544,7 @@ class OpenSSLAESOp(Operation):
         # Encrypt (openssl uyumlu: Salted__ + rastgele 8 bayt salt)
         import os as _os
         salt = _os.urandom(8)
-        key, iv = _evp_bytes_to_key(pw, salt, md, key_len, 16)
+        key, iv = _openssl_key_iv(pw, salt, md, key_len, p)
         ct = AES.new(key, AES.MODE_CBC, iv).encrypt(pad(to_bytes(data, "UTF-8"), 16))
         return from_bytes(b"Salted__" + salt + ct, p["out_fmt"] if p["out_fmt"] in ("Base64", "Hex") else "Base64")
 
