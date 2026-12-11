@@ -186,8 +186,9 @@ class ResponsivenessTest(_Base):
                 self.assertLessEqual(statistics.median(delays), 25, delays)
                 # Tek tük sıçrama (çöp toplama, işletim sistemi zamanlaması) olabilir: ölçüt
                 # yüzde 95'lik dilimdir; en büyük değer plana ayrıca yazılır
-                p95 = sorted(delays)[int(0.95 * (len(delays) - 1))]
-                self.assertLessEqual(p95, 50, delays)
+                if len(delays) >= 20:       # az örnekte p95 = en büyük değer (tek sıçrama)
+                    p95 = sorted(delays)[int(0.95 * (len(delays) - 1))]
+                    self.assertLessEqual(p95, 50, delays)
 
     def test_cancel_latency(self):
         for n, limit in ((1024, 0.1), (20480, 0.3), (480 * 1024, 0.5)):

@@ -395,7 +395,13 @@ class ParamPanel(QWidget):
         if pt == "float":
             w = QDoubleSpinBox()
             w.setRange(*self.num_range(prm))
-            w.setDecimals(4)
+            # Ondalık hane: aralık ve varsayılan tek haneyle yazılabiliyorsa 1 (ör. "3,0" sn,
+            # "3,0000" değil), değilse 4
+            nums = [v for v in (prm.default, prm.minimum, prm.maximum) if v is not None]
+            one = all(abs(float(v) * 10 - round(float(v) * 10)) < 1e-9 for v in nums)
+            w.setDecimals(1 if one else 4)
+            if one:
+                w.setSingleStep(0.5)
             w.setValue(float(prm.default or 0))
             w.valueChanged.connect(self.changed)
             return w

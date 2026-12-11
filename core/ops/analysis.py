@@ -692,6 +692,8 @@ def _permutation_like(text):
     harf sıklığını değiştirmez: Rail/Scytale/Spiral/Ters çevir yalnız böyle metinde denenir).
     Ayrıca metin çoğunlukla harf olmalı (hex/Base64 gibi ara çıktılar elenir)."""
     from .scoring import TR_FREQ
+    if encodedness(text) >= 1.0:
+        return False        # Base64/hex/Base32 gibi kodlama ara çıktısı: harfleri düz metin değil
     body = [c for c in text if not c.isspace()]
     letters = [c for c in body if c.isalpha()]
     if not body or len(letters) < 0.6 * len(body) or len(set(c.lower() for c in letters)) < 8:
@@ -1278,6 +1280,7 @@ class AutoAnalyzeOp(Operation):
         # bütçe belirler. Çıktılar havuza terfi ettirilmez (o, Tam Brute-Force'un işidir).
         sources = str(p.get("key_sources", KEY_SOURCES_PINNED))
         pool = []               # (anahtar, kaynak, etiket)
+        skipped_keys = 0
         if v2 and MAGIC_KEYED and sources != KEY_SOURCES_OFF:
             k0 = str(p.get("key") or "")
             if k0.strip():
@@ -1290,6 +1293,9 @@ class AutoAnalyzeOp(Operation):
                     except (TypeError, ValueError):
                         kt, lab = item, ""
                     kt = str(kt)
+                    if kt.count("\ufffd") > 0.05 * len(kt) or _printable_ratio(kt) < 0.9:
+                        skipped_keys += 1   # bozuk karakterli (okunmaz) madde anahtar sayılmaz
+                        continue
                     if kt.strip() and all(kt != q[0] for q in pool):
                         pool.append((kt, "pinned", str(lab) or "Pano"))
         top_n = max(1, int(p.get("top_n", 3)))
@@ -1418,7 +1424,10 @@ class AutoAnalyzeOp(Operation):
         if leaf_on and stop_reason == "done":
             leaf_n = max(1, int(p.get("leaf_nodes", 40)))
             leaf_k = max(1, int(p.get("leaf_k", 2)))
-            cand_nodes = sorted((n for n in expanded if n[0][-1][0] not in _SHIFTS),
+            # Zaten anlamlı (ADAYLAR'a giren) düğümde uç adım denenmez: düz metnin permütasyonları
+            # yalnız "diğer" listesini doldurur
+            cand_nodes = sorted((n for n in expanded if n[0][-1][0] not in _SHIFTS
+                                 and meaning_of.get(n[1], 0.0) < MEANING_MIN),
                                 key=lambda st_t: (-meaning_of.get(st_t[1], 0.0), len(st_t[0])))
             leaf_budget = None if time_budget is None else (
                 time_budget * (0.8 if pool else 1.0))
@@ -1497,6 +1506,8 @@ class AutoAnalyzeOp(Operation):
                         nodes += 1
                         if not r or r == text0 or r in seen or _key_echo(r, key):
                             continue
+                        if r.count("\ufffd") > 0.05 * len(r):
+                            continue        # yanlış anahtarın bozuk bayt çıktısı
                         if spec is not None:
                             spec = (spec[0], spec[1], spec[2],
                                     dict(spec[3] or {}, key_source=ksrc, key_label=klab))
@@ -1514,6 +1525,10 @@ class AutoAnalyzeOp(Operation):
                             r2 = _try_text(lambda afn=afn, r=r: afn(r))
                             if not r2 or r2 == r or _key_echo(r2, key):
                                 continue
+                            # bozuk bayt (U+FFFD) ağırlıklı çözüm aday değildir: yanlış anahtarın
+                            # çıktısını Base64/Hex diye çözmek çoğu zaman böyle çöp verir
+                            if r2.count("\ufffd") > 0.05 * len(r2):
+                                continue
                             p2 = _step_params(an, afn, r, r2)
                             sp2 = _decoder_spec(an, afn, r, r2) if specs else None
                             record(ksteps + [_make_step(an, p2, r2, sp2, r, spec_cache)], r2)
@@ -1527,6 +1542,8 @@ class AutoAnalyzeOp(Operation):
                            f"{len(pool) - n_glob}) · anahtar×düğüm {key_pairs[0]}/{key_pairs[1]}")
             if len(pool) > n_glob:
                 profile.append("Pano anahtarları kullanıldı (kayda girmez)")
+        if skipped_keys:
+            profile.append(f"Pano: okunmaz karakterli {skipped_keys} madde anahtar olarak denenmedi")
         if stop_reason == "user":
             profile.append(f"Durduruldu ({nodes} düğüm); sonuçlar o ana kadar bulunanlardır.")
         elif truncated:

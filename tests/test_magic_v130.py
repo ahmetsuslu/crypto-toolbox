@@ -2,7 +2,7 @@
 
 Bulmacaya özgü girdi yoktur; tüm vektörler burada üretilir.
 """
-from tests import _env  # noqa: F401
+from tests import _env
 
 import base64
 import gzip
@@ -303,3 +303,34 @@ class RecipeCacheTest(unittest.TestCase):
         self.assertEqual(a["stats"]["nodes"], b["stats"]["nodes"])
         self.assertEqual([s for _sc, s in a["ranked"]], [s for _sc, s in b["ranked"]])
         self.assertLessEqual(a["stats"]["nodes"], self.engine.recipe_node_budget(text) + 400)
+
+
+class V1301Test(unittest.TestCase):
+    """v1.30.1: 'diğer okunur' listesini şişiren gürültü kaynakları."""
+
+    def test_encoded_text_is_not_permutation_like(self):
+        self.assertFalse(A._permutation_like(b64(gzip.compress(EN.encode(), mtime=0))))
+        self.assertFalse(A._permutation_like(b64(EN * 3)))
+
+    def test_unreadable_pinned_key_is_skipped_and_reported(self):
+        junk = "��,�%_���/�:" * 4
+        st = magic(b64(EN), _pinned_keys=[(junk, "Pano #1")])
+        self.assertEqual(st["stats"]["keys"], [])
+        self.assertIn("Pano: okunmaz karakterli 1 madde anahtar olarak denenmedi", st["profile"])
+
+    def test_no_leaf_steps_on_already_meaningful_nodes(self):
+        st = magic(b64(gzip.compress(EN.encode(), mtime=0)))
+        self.assertEqual(first(st), EN)
+        leaf = {"Ters çevir", "Rail Fence (zikzak)", "Scytale", "Spiral kodlama", "Affine"}
+        for _sc, steps in st["other"]:
+            if len(steps) > 1 and steps[-2][2] == EN:
+                self.assertNotIn(steps[-1][0], leaf)
+
+    def test_float_field_shows_one_decimal(self):
+        from gui.param_panel import ParamPanel
+        _env.qapp()
+        panel = ParamPanel()
+        panel.build(REG.get(AutoAnalyzeOp.name))
+        w = panel._widgets["time_budget"][1]
+        self.assertEqual(w.decimals(), 1)
+        panel.deleteLater()

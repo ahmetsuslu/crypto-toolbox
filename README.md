@@ -329,6 +329,9 @@ Otomatik analizin anahtarlı katmanına giren Pano anahtarları geçicidir: tool
   - **Yeni araçlar** (Sıkıştırma aç, Base36, Base62) kullanan bir reçete v1.29.0 ya da daha
     eski bir sürümde açılırsa bu adımlar **alt dallarıyla birlikte düşer**; böyle reçeteleri
     eski sürümde açmayın.
+  - **v1.30.1:** bozuk karakter (U+FFFD) içeren Pano maddeleri Magic'te anahtar olarak denenmez
+    (profil sayısını yazar); uç adımlar zaten anlamlı sonuçlara ve kodlanmış ara çıktılara
+    uygulanmaz, bu yüzden "Diğer okunur çıktılar" listesi kısalır.
 - Kayıtlı parametreler açılışta parametre türüne zorlanır ve alan aralığına kırpılır;
   artık var olmayan araçların düğümleri atlanır.
 
