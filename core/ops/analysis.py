@@ -929,6 +929,33 @@ KEY_SOURCES_PINNED = "Anahtar + işaretli Pano"
 _MAGIC_AFTER_KEYED = ("Base64", "Base16 / Hex", "Base58 (Bitcoin)")
 
 
+_READABLE_CHARS = "\t\r\n" + "".join(chr(c) for c in range(32, 127)) + "çğıöşüÇĞİÖŞÜâîûÂÎÛ"
+_READABLE_SET = frozenset(_READABLE_CHARS)
+_READABLE_RUN_RE = re.compile("[" + re.escape(_READABLE_CHARS) + "]{24,}")
+
+
+def _binary_share(text):
+    """Metindeki 'okunur metin karakteri olmayan' (U+FFFD, kontrol, Latin-1 çöpü…) payı."""
+    if not text:
+        return 0.0
+    return sum(1 for c in text if c not in _READABLE_SET) / len(text)
+
+
+def _mixed_meaning(text):
+    """Okunur metin ile ham bayt (U+FFFD) karışık çıktının OKUNUR PARÇALARININ anlam puanı.
+
+    Bir şifre katmanı çözülünce düz metin çoğu zaman bir mesaj + ikili blok + sonraki
+    şifreli blok içerir: tamamı "okunur" eşiğinin altında kalsa da mesaj anlamlıdır.
+    En az 60 karakterlik okunur parçaların en yüksek anlam puanı; böyle parça yoksa 0."""
+    from .scoring import meaning
+    best = 0.0
+    for run in _READABLE_RUN_RE.findall(text):
+        run = run.strip()
+        if len(run) >= 60:          # her okunur parça ayrı puanlanır (Base64 bloğu mesajı ezmesin)
+            best = max(best, meaning(run))
+    return best
+
+
 def _key_echo(text, key):
     """Anahtar yankısı: çıktı büyük ölçüde anahtarın tekrarıysa (ör. tekrarlı girdiye Beaufort
     'wrongwrong…') aday değildir. Harfe indirgenmiş küçük harf çıktıda anahtar ≥ yarısını
@@ -1215,9 +1242,13 @@ class AutoAnalyzeOp(Operation):
             if len(text.strip()) < 3 and len(s) > 8:
                 return
             pr = _printable_ratio(text)
-            if pr < 0.6:
+            mixed = 0.0
+            if (not is_shift and not perm and len(text) >= 100
+                    and _binary_share(text) >= 0.1):
+                mixed = _mixed_meaning(text)
+            if pr < 0.6 and mixed < MEANING_MIN:
                 return
-            m = _meaning(text, perm)
+            m = max(_meaning(text, perm), mixed)
             meaning_of[text] = m
             if is_shift and m < max(MEANING_MIN, base_lang + 0.05):
                 return
@@ -1506,7 +1537,7 @@ class AutoAnalyzeOp(Operation):
                         nodes += 1
                         if not r or r == text0 or r in seen or _key_echo(r, key):
                             continue
-                        if r.count("\ufffd") > 0.05 * len(r):
+                        if r.count("\ufffd") > 0.05 * len(r) and _mixed_meaning(r) < MEANING_MIN:
                             continue        # yanlış anahtarın bozuk bayt çıktısı
                         if spec is not None:
                             spec = (spec[0], spec[1], spec[2],
@@ -2015,6 +2046,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         return _keyed_candidates(text, key, ctx, None, forms, poll)
 
     best = {}
+    mixed_ok = {}   # okunur oranı < 0.6 ama okunur parçası anlamlı çıktılar (visit → record)
     other = {}      # İngilizce eşiğini geçemeyen ama OKUNUR çıktılar: metin -> (adımlar, skor)
     other_truncated = False
     MAX_KEYS = 250
@@ -2029,6 +2061,13 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             return
         en = _english_score(text)
         extra = len(steps) - 1
+        if mixed_ok.pop(text, None) is not None or (
+                pr < 0.8 and len(text) >= 100 and _binary_share(text) >= 0.1):
+            # Mesaj + ikili blok karışık çözüm (ör. iç içe OpenSSL katmanı): okunur parçası
+            # anlamlıysa İngilizce eşiği o parçayla aşılır
+            mx = _mixed_meaning(text)
+            if mx >= _EN_MIN:
+                en = max(en, mx)
         if en < _EN_MIN:
             rd = pr if pr == 1.0 else _readable_ratio(text)
             if rd >= 0.95 and text not in other and not text.isspace():
@@ -2085,7 +2124,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             return
         pr = _printable_ratio(out)
         if pr < 0.6:
-            return
+            if len(out) < 100 or _binary_share(out) < 0.1 or _mixed_meaning(out) < _EN_MIN:
+                return
+            mixed_ok[out] = True        # okunur oranı düşük ama anlamlı mesaj taşıyor
         seen.add(out)
         src = steps[-1][2] if steps else s
         nsteps = steps + [_make_step(name, params, out, spec, src, spec_cache)]

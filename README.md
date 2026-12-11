@@ -332,6 +332,10 @@ Otomatik analizin anahtarlı katmanına giren Pano anahtarları geçicidir: tool
   - **v1.30.1:** bozuk karakter (U+FFFD) içeren Pano maddeleri Magic'te anahtar olarak denenmez
     (profil sayısını yazar); uç adımlar zaten anlamlı sonuçlara ve kodlanmış ara çıktılara
     uygulanmaz, bu yüzden "Diğer okunur çıktılar" listesi kısalır.
+  - **v1.30.2:** bir şifre katmanı çözülünce düz metin mesaj + ikili blok + sonraki şifreli
+    blok gibi karışık olabilir; okunur oranı düşük olsa da okunur parçası anlamlıysa çıktı
+    artık aday sayılır (Magic ve Tam Brute-Force). Tam Brute-Force'ta bu tür ek adaylar
+    görünebilir.
 - Kayıtlı parametreler açılışta parametre türüne zorlanır ve alan aralığına kırpılır;
   artık var olmayan araçların düğümleri atlanır.
 

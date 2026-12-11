@@ -334,3 +334,45 @@ class V1301Test(unittest.TestCase):
         w = panel._widgets["time_budget"][1]
         self.assertEqual(w.decimals(), 1)
         panel.deleteLater()
+
+
+class MixedPlaintextTest(unittest.TestCase):
+    """v1.30.2: şifre katmanı çözülünce düz metin mesaj + ikili blok + sonraki şifreli blok
+    olabilir; tamamı okunur eşiğinin altında kalsa da mesaj aday olmalı."""
+
+    def test_openssl_layer_with_binary_tail_is_found_with_the_key(self):
+        import hashlib
+        from core.ops.modern import OpenSSLAESOp, _HAVE
+        if not _HAVE:
+            self.skipTest("pycryptodome yok")
+        r = random.Random(4)
+        msg = (EN + ". Keep this note safe because you will need it to open the box later.\r\n\r\n").encode()
+        raw = msg + bytes(r.randrange(128, 256) for _ in range(900)) + b"\r\n\r\n" + b64(EN * 3).encode()
+        pw = hashlib.sha256(b"answerphrase").hexdigest().encode()
+        # openssl enc -aes-256-cbc -md sha256 -salt biçimi (EVP_BytesToKey) — ikili düz metinle
+        from Crypto.Cipher import AES
+        from Crypto.Util.Padding import pad
+        salt = bytes(r.randrange(256) for _ in range(8))
+        d, prev = b"", b""
+        while len(d) < 48:
+            prev = hashlib.sha256(prev + pw + salt).digest()
+            d += prev
+        body = AES.new(d[:32], AES.MODE_CBC, d[32:48]).encrypt(pad(raw, 16))
+        ct = base64.b64encode(b"Salted__" + salt + body).decode()
+        self.assertTrue(OpenSSLAESOp().run(ct, {"direction": "Decrypt", "password": pw.decode(),
+                                                "cipher": "aes-256-cbc", "md": "sha256",
+                                                "in_fmt": "Base64", "out_fmt": "UTF-8"}).startswith(EN))
+        st = magic(ct, key="answerphrase", key_sources="Yalnız anahtar alanı")
+        self.assertTrue(st["ranked"], "karışık düz metin aday olmalı")
+        self.assertTrue(first(st).startswith(EN))
+        self.assertEqual(st["ranked"][0][1][-1][0], "OpenSSL AES (enc -pass)")
+        # Tam Brute-Force da aynı katmanı aday sayar
+        res = A.unified_brute(ct, ["answerphrase"], depth=1,
+                              enabled={k: k == "openssl" for k, _ in A.BRUTE_FAMILIES})
+        self.assertTrue(any(s[-1][2].startswith(EN) for _sc, s in res["ranked"]))
+
+    def test_mixed_meaning_needs_real_text(self):
+        r = random.Random(5)
+        junk = "".join(r.choice("�abcxyz!?#") for _ in range(400))
+        self.assertLess(A._mixed_meaning(junk), S.MEANING_MIN)
+        self.assertGreaterEqual(A._mixed_meaning(EN + "�" * 300 + EN), S.MEANING_MIN)
