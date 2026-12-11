@@ -537,8 +537,9 @@ class OpenSSLAESOp(Operation):
             except ValueError:
                 if p.get("strict_pad", False):
                     raise ValueError(
-                        "Dolgu geçersiz — parola, şifre ya da KDF özeti (-md) büyük olasılıkla yanlış "
-                        "(openssl: 'bad decrypt'). Veri -pbkdf2 / -iter ile üretildiyse desteklenmez. "
+                        "Dolgu geçersiz — parola, şifre, KDF özeti (-md) ya da anahtar türetme büyük "
+                        "olasılıkla yanlış (openssl: 'bad decrypt'). Veri -pbkdf2 / -iter ile "
+                        "üretildiyse 'Anahtar türetme: PBKDF2' seçip tekrar sayısını girin. "
                         "Ham çıktıyı görmek için 'Dolgu geçersizse hata ver' kutusunu kapatın.") from None
             return from_bytes(pt, p["out_fmt"])
         # Encrypt (openssl uyumlu: Salted__ + rastgele 8 bayt salt)

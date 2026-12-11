@@ -94,6 +94,9 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   - **OpenSSL:** "OpenSSL AES (enc -pass)" aracı artık `-pbkdf2 [-iter N]` ile üretilmiş veriyi
     de açar; Magic ve Brute `Salted__` gördüklerinde EVP_BytesToKey(md5 — CryptoJS), (sha256) ve
     PBKDF2-SHA256-10000 türetmelerini dener.
+  - **v1.31.1:** iç içe katmanlarda anahtar rozeti zincirdeki bütün anahtarları sırasıyla
+    gösterir (`ilk · anahtar alanı → ikinci · Pano: not`); OpenSSL dolgu hatası PBKDF2
+    seçeneğini önerir.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

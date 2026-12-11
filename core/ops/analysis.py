@@ -1764,8 +1764,9 @@ def next_stage_label(stage):
 
 
 def magic_key_label(steps):
-    """Adaydaki anahtarlı adımın anahtarı ve kaynağı: 'LEMON (sha256) · Pano: not' — anahtar
-    TAM yazılır; anahtarlı adım yoksa ''."""
+    """Adaydaki anahtarlı adımların anahtarı ve kaynağı, zincir sırasıyla: 'LEMON (sha256) ·
+    Pano: not' — iç içe katmanlarda '→' ile ayrılır. Anahtar TAM yazılır; anahtarlı adım yoksa ''."""
+    labels = []
     for step in steps:
         spec = step[3] if len(step) > 3 and isinstance(step[3], dict) else None
         if not spec or not spec.get("key_origin"):
@@ -1777,8 +1778,8 @@ def magic_key_label(steps):
         src = spec.get("key_source")
         where = (f"Pano: {spec.get('key_label', '')}" if src == "pinned"
                  else _KEY_SOURCE_LABEL.get(src, ""))
-        return f"{key} · {where}" if where else key
-    return ""
+        labels.append(f"{key} · {where}" if where else key)
+    return " → ".join(labels)
 
 
 def _pv70(t):
@@ -1828,7 +1829,7 @@ BRUTE_FAMILIES = [
     ("straddling", "Straddling checkerboard"),
     ("xor", "XOR (ham + hash-türetilmiş)"),
     ("aes", "AES (ham/hash anahtar, ECB/CBC)"),
-    ("openssl", "OpenSSL AES (parola=sha256hex, EVP_BytesToKey)"),
+    ("openssl", "OpenSSL AES (sha256hex/ham parola; md5, sha256, PBKDF2)"),
     ("embedded", "Gömülü bloklar (bilinen biçim)"),
 ]
 

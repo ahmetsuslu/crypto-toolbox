@@ -113,7 +113,7 @@ class MagicCrumb(QFrame):
         parts = []
         for st in steps:
             kl = magic_key_label([st])
-            parts.append(str(st[0]) + (f" [{kl.split(' · ')[0]}]" if kl else ""))
+            parts.append(str(st[0]) + (f" [{kl.split(' · ')[0]}]" if kl else ""))   # tek adım: tek anahtar
         self.label.setText("Önceki: " + " → ".join(parts) + " › şimdi")
         self.show()
 

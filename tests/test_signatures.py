@@ -148,6 +148,12 @@ class OpenSSLKdfTest(unittest.TestCase):
         p.update(kw)
         return OpenSSLAESOp().run(ct, p)
 
+    def test_wrong_kdf_error_points_to_the_pbkdf2_option(self):
+        with self.assertRaises(ValueError) as cm:
+            self.run_op(OPENSSL_PBKDF2)          # PBKDF2 verisi, EVP_BytesToKey ile
+        self.assertIn("Anahtar türetme: PBKDF2", str(cm.exception))
+        self.assertNotIn("desteklenmez", str(cm.exception))
+
     def test_real_openssl_pbkdf2_and_md5(self):
         self.assertEqual(self.run_op(OPENSSL_PBKDF2, kdf="PBKDF2"), "Hello from openssl pbkdf2")
         self.assertEqual(self.run_op(OPENSSL_MD5, md="md5"), "Hello from openssl md5")
@@ -184,6 +190,9 @@ class NestedStageTest(unittest.TestCase):
         self.assertEqual(steps[-1][2], final)
         self.assertEqual([s[0] for s in steps], ["OpenSSL AES (enc -pass)", "Blok çıkar (bilinen biçim)",
                                                  "OpenSSL AES (enc -pass)"])
+        # rozet iki anahtarı da zincir sırasıyla gösterir
+        self.assertEqual(A.magic_key_label(steps),
+                         "firstanswer (sha256hex) · anahtar alanı → secondanswer (sha256hex) · Pano: ikinci")
         # her adım reçete olarak aynı sonucu verir
         prev = l1
         for step in steps:
