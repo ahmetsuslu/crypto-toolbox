@@ -730,6 +730,45 @@ class BruteWindowTest(unittest.TestCase):
         dlg.keys_toggle.setChecked(True)
         self.assertTrue(dlg.keys_view.isVisibleTo(dlg))
 
+    def test_edited_key_list_is_used_on_start(self):
+        # v1.36.2: anahtar listesi düzenlenebilir; Başlat düzenlenmiş listeyi kullanır
+        dlg = self._dialog()
+        self.assertFalse(dlg.keys_view.isReadOnly())
+        dlg.keys_view.setPlainText("LEMON\n\n   \nHARBOR KEY\nsatır⏎iki\n")
+        self.assertEqual(dlg.edited_keys(), ["LEMON", "HARBOR KEY", "satır\niki"])
+        self.assertEqual(dlg.keys_toggle.text(), "Anahtar adayları (3)")
+        captured = []
+        import gui.brute as B
+
+        class FakeWorker:
+            def __init__(self, text, keys, depth, enabled):
+                captured.append(list(keys))
+                self.log = self.done = _Sig()
+
+            def start(self):
+                pass
+
+            def requestInterruption(self):
+                pass
+
+            def wait(self, *_a):
+                return True
+
+            def isRunning(self):
+                return False
+
+        class _Sig:
+            def connect(self, *_a):
+                pass
+
+        with mock.patch.object(B, "BruteWorker", FakeWorker), mock.patch.object(B, "_LIVE", set()):
+            dlg._start_run()
+        self.assertEqual(captured, [["LEMON", "HARBOR KEY", "satır\niki"]])
+        self.assertTrue(dlg.keys_view.isReadOnly(), "arama sürerken liste kilitli")
+        dlg._set_families_enabled(True)
+        self.assertFalse(dlg.keys_view.isReadOnly())
+        dlg.worker = None
+
     def test_without_autostart_waits_for_start(self):
         dlg = self._dialog()
         _env.show_hidden(dlg, 100)

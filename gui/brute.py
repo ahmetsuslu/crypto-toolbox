@@ -182,7 +182,8 @@ class BruteForceDialog(ToolWindow):
         top.addWidget(self.fam_toggle)
         real_keys = [k for k in (keys or []) if k and str(k).strip()]
         self.keys_toggle = _toggle(f"Anahtar adayları ({len(real_keys)})")
-        self.keys_toggle.setToolTip("Aramada denenen anahtarlar (Pano + genel anahtar); boş anahtar sayılmaz")
+        self.keys_toggle.setToolTip("Aramada denenen anahtarlar (başta Pano + genel anahtar). Liste "
+                                    "düzenlenebilir: her satır bir anahtar; Başlat bu listeyle arar")
         top.addWidget(self.keys_toggle)
         v.addLayout(top)
 
@@ -201,13 +202,19 @@ class BruteForceDialog(ToolWindow):
 
         mono = QFont("Consolas")
         mono.setStyleHint(QFont.Monospace)
+        # Düzenlenebilir anahtar listesi (v1.36.2): her satır bir anahtar; "▶ Başlat / Yeniden
+        # çalıştır" bu listeyi okur (Pano'yu ve genel anahtarı değiştirmez). Anahtarın içindeki
+        # satır sonu "⏎" olarak gösterilir ve okunurken geri çevrilir.
         self.keys_view = QPlainTextEdit()
-        self.keys_view.setReadOnly(True)
         self.keys_view.setFont(mono)
         self.keys_view.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.keys_view.setPlainText("\n".join(str(k).replace("\n", "⏎") for k in real_keys)
-                                    or "(anahtar adayı yok — yalnız anahtarsız çözücüler denenir)")
+        self.keys_view.setPlaceholderText("anahtar adayı yok — her satıra bir anahtar yazın "
+                                          "(boş bırakılırsa yalnız anahtarsız çözücüler denenir)")
+        self.keys_view.setToolTip("Her satır bir anahtar. Düzenleyip ▶ Başlat / Yeniden çalıştır'a "
+                                  "basınca arama bu anahtarlarla yapılır; boş satırlar sayılmaz.")
+        self.keys_view.setPlainText("\n".join(str(k).replace("\n", "⏎") for k in real_keys))
         self.keys_view.setMaximumHeight(self.keys_view.fontMetrics().lineSpacing() * 6 + 12)
+        self.keys_view.textChanged.connect(self._update_keys_title)
         v.addWidget(self.keys_view)
 
         self.fam_toggle.toggled.connect(lambda on: self._show_section(self.fam_toggle, self.fam_box, on))
@@ -301,6 +308,20 @@ class BruteForceDialog(ToolWindow):
     def _set_families_enabled(self, on):
         for cb in self._fam_checks.values():
             cb.setEnabled(on)
+        # anahtar listesi de yalnız başlangıçta okunur: arama sürerken düzenlenemez
+        self.keys_view.setReadOnly(not on)
+
+    def edited_keys(self):
+        """Anahtar listesindeki anahtarlar (satır başına bir; boş satırlar atlanır, "⏎" → satır sonu)."""
+        out = []
+        for line in self.keys_view.toPlainText().split("\n"):
+            line = line.rstrip("\r")
+            if line.strip():
+                out.append(line.replace("⏎", "\n"))
+        return out
+
+    def _update_keys_title(self):
+        self.keys_toggle.setText(f"Anahtar adayları ({len(self.edited_keys())})")
 
     def _update_results_title(self, visible, total):
         title = f"Sonuçlar ({total})" if visible == total else f"Sonuçlar ({visible}/{total})"
@@ -370,6 +391,7 @@ class BruteForceDialog(ToolWindow):
         self._set_families_enabled(False)    # seçim yalnız başlangıçta okunur; arama sürerken etkisiz
         self.status.setText("Çalışıyor — canlı döküm akıyor…")
         self.status.setToolTip("")
+        self._keys = self.edited_keys()      # düzenlenmiş liste (her satır bir anahtar)
         self.worker = BruteWorker(self._text, self._keys, self._depth, enabled)
         _LIVE.add(self.worker)
         self.worker.log.connect(self._logq.append)

@@ -1551,7 +1551,8 @@ class BruteStatusMessageTest(_Base):
         try:
             self.assertIsNone(dlg.parent(), "Brute penceresi ebeveynsiz açılır")
             self.assertIsNotNone(dlg.worker, "pencere aramayı kendiliğinden başlatır")
-            self.assertEqual(dlg._keys, ["", "ANAHTAR"], "işaretsiz madde anahtar değil")
+            # v1.36.2: arama düzenlenebilir listeyle yapılır (boş genel anahtar listede yer almaz)
+            self.assertEqual(dlg._keys, ["ANAHTAR"], "işaretsiz madde anahtar değil")
             msg = self.w.statusBar().currentMessage()
             self.assertIn("başladı", msg)
             self.assertIn("1 anahtar adayı", msg)       # panodaki 1 madde ('' aday sayılmaz)
