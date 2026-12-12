@@ -565,6 +565,10 @@ MAGIC_SCORING_V2 = True
 #: Otomatik analizin hafif anahtarlı katmanı (genel/alan anahtarı + işaretli Pano anahtarları).
 #: False → `key` alanı görünür kalır ama katman çalışmaz.
 MAGIC_KEYED = True
+#: İpucu birleştirme: havuzdaki her iki anahtarın birbirine eklenmiş hali (iki sırayla, ayraçsız;
+#: ör. Pano'da 'jacque' ve 'fresco…' → 'jacquefresco…' ve 'frescojacque') de anahtar olarak
+#: denenir. Magic'te işaretli Pano + alan/genel anahtar, Tam Brute-Force'ta başlangıç anahtarları.
+KEY_COMBOS = True
 
 #: Otomatik analizin her katmanda denediği ek ucuz adımlar (URL, HTML, Quoted-Printable,
 #: sıkıştırma açma, Base36, Base62). False → araçlar kayıtta kalır, Magic kullanmaz.
@@ -1386,6 +1390,18 @@ class AutoAnalyzeOp(Operation):
                         continue
                     if kt.strip() and all(kt != q[0] for q in pool):
                         pool.append((kt, "pinned", str(lab) or "Pano"))
+            if KEY_COMBOS and len(pool) >= 2:
+                singles = list(pool)
+                have = {q[0] for q in pool}
+                for ka, sa, la in singles:
+                    for kb, sb, lb in singles:
+                        if ka is kb:
+                            continue
+                        kc = ka + kb
+                        if kc not in have:
+                            have.add(kc)
+                            pool.append((kc, "combo",
+                                         f"{_key_where(sa, la)} + {_key_where(sb, lb)}"))
         top_n = max(1, int(p.get("top_n", 3)))
         # Süre bütçesi aramayı kapsar; girdi profili (480 KB'ta yarım saniyeyi bulabilir) dışarıda.
         t0 = time.monotonic()
@@ -1618,60 +1634,71 @@ class AutoAnalyzeOp(Operation):
                             record(bsteps + [_make_step(nm2, params2, r3, spec2, btxt, spec_cache)], r3)
                 return nodes
 
-            for steps0, text0 in targets:
-                forms = _byte_forms(text0)
-                for key, ksrc, klab in pool:
-                    if not budget_left():
-                        break
-                    if key == text0:
-                        continue
-                    if progress and time.monotonic() - last_progress >= 0.25:
-                        last_progress = time.monotonic()
-                        progress(snapshot())
-                    key_pairs[0] += 1
-                    for nm, params, r, spec in _keyed_candidates(text0, key, ctx,
-                                                                 MAGIC_KEYED_FAMILIES, forms,
-                                                                 poll_long, origin=True):
-                        nodes += 1
-                        if not r or r == text0 or r in seen or _key_echo(r, key):
-                            continue
-                        if r.count("\ufffd") > 0.05 * len(r) and _mixed_meaning(r) < MEANING_MIN:
-                            continue        # yanlış anahtarın bozuk bayt çıktısı
-                        if spec is not None:
-                            spec = (spec[0], spec[1], spec[2],
-                                    dict(spec[3] or {}, key_source=ksrc, key_label=klab))
-                        if not specs:
-                            spec = None
-                        kstep = _make_step(nm, params, r, spec, text0, spec_cache)
-                        ksteps = steps0 + [kstep]
-                        record(ksteps, r)
-                        if MAGIC_SIGNATURES and len(steps0) < 4:
-                            nodes = _nested_keyed(r, ksteps, nodes)
-                        # Anahtarlı çıktıdan sonra yalnız ucuz çözücülerden bir tur (art arda iki
-                        # anahtarlı adım yok; çift anahtarlı zincirler Tam Brute-Force'tadır)
-                        if _printable_ratio(r) < 0.6:
-                            continue
-                        for an, afn in after:
-                            nodes += 1
-                            r2 = _try_text(lambda afn=afn, r=r: afn(r))
-                            if not r2 or r2 == r or _key_echo(r2, key):
-                                continue
-                            # bozuk bayt (U+FFFD) ağırlıklı çözüm aday değildir: yanlış anahtarın
-                            # çıktısını Base64/Hex diye çözmek çoğu zaman böyle çöp verir
-                            if r2.count("\ufffd") > 0.05 * len(r2):
-                                continue
-                            p2 = _step_params(an, afn, r, r2)
-                            sp2 = _decoder_spec(an, afn, r, r2) if specs else None
-                            record(ksteps + [_make_step(an, p2, r2, sp2, r, spec_cache)], r2)
-                else:
+            # Önce bütün hedefler tek anahtarlarla, sonra birleşik anahtarlarla (KEY_COMBOS):
+            # birleşiklerin karesel sayısı, derindeki hedeflerin tek anahtarlarını bütçeden yemesin
+            key_passes = [[q for q in pool if q[1] != "combo"], [q for q in pool if q[1] == "combo"]]
+            for pass_keys in key_passes:
+                if not pass_keys:
                     continue
-                break
+                for steps0, text0 in targets:
+                    forms = _byte_forms(text0)
+                    for key, ksrc, klab in pass_keys:
+                        if not budget_left():
+                            break
+                        if key == text0:
+                            continue
+                        if progress and time.monotonic() - last_progress >= 0.25:
+                            last_progress = time.monotonic()
+                            progress(snapshot())
+                        key_pairs[0] += 1
+                        for nm, params, r, spec in _keyed_candidates(text0, key, ctx,
+                                                                     MAGIC_KEYED_FAMILIES, forms,
+                                                                     poll_long, origin=True):
+                            nodes += 1
+                            if not r or r == text0 or r in seen or _key_echo(r, key):
+                                continue
+                            if r.count("\ufffd") > 0.05 * len(r) and _mixed_meaning(r) < MEANING_MIN:
+                                continue        # yanlış anahtarın bozuk bayt çıktısı
+                            if spec is not None:
+                                spec = (spec[0], spec[1], spec[2],
+                                        dict(spec[3] or {}, key_source=ksrc, key_label=klab))
+                            if not specs:
+                                spec = None
+                            kstep = _make_step(nm, params, r, spec, text0, spec_cache)
+                            ksteps = steps0 + [kstep]
+                            record(ksteps, r)
+                            if MAGIC_SIGNATURES and len(steps0) < 4:
+                                nodes = _nested_keyed(r, ksteps, nodes)
+                            # Anahtarlı çıktıdan sonra yalnız ucuz çözücülerden bir tur (art arda iki
+                            # anahtarlı adım yok; çift anahtarlı zincirler Tam Brute-Force'tadır)
+                            if _printable_ratio(r) < 0.6:
+                                continue
+                            for an, afn in after:
+                                nodes += 1
+                                r2 = _try_text(lambda afn=afn, r=r: afn(r))
+                                if not r2 or r2 == r or _key_echo(r2, key):
+                                    continue
+                                # bozuk bayt (U+FFFD) ağırlıklı çözüm aday değildir: yanlış anahtarın
+                                # çıktısını Base64/Hex diye çözmek çoğu zaman böyle çöp verir
+                                if r2.count("\ufffd") > 0.05 * len(r2):
+                                    continue
+                                p2 = _step_params(an, afn, r, r2)
+                                sp2 = _decoder_spec(an, afn, r, r2) if specs else None
+                                record(ksteps + [_make_step(an, p2, r2, sp2, r, spec_cache)], r2)
+                    else:
+                        continue
+                    break
+                if not budget_left():
+                    break
             if stop_reason != "done":
                 truncated = True
-            n_glob = sum(1 for q in pool if q[1] != "pinned")
-            profile.append(f"Anahtarlar: {len(pool)} (genel/alan {n_glob} + Pano "
-                           f"{len(pool) - n_glob}) · anahtar×düğüm {key_pairs[0]}/{key_pairs[1]}")
-            if len(pool) > n_glob:
+            n_glob = sum(1 for q in pool if q[1] in ("global", "field"))
+            n_pin = sum(1 for q in pool if q[1] == "pinned")
+            n_combo = len(pool) - n_glob - n_pin
+            profile.append(f"Anahtarlar: {len(pool)} (genel/alan {n_glob} + Pano {n_pin}"
+                           + (f" + birleşik {n_combo}" if n_combo else "")
+                           + f") · anahtar×düğüm {key_pairs[0]}/{key_pairs[1]}")
+            if n_pin:
                 profile.append("Pano anahtarları kullanıldı (kayda girmez)")
         if skipped_keys:
             profile.append(f"Pano: okunmaz karakterli {skipped_keys} madde anahtar olarak denenmedi")
@@ -1755,6 +1782,15 @@ class AutoAnalyzeOp(Operation):
 _KEY_SOURCE_LABEL = {"global": "genel anahtar", "field": "anahtar alanı"}
 
 
+def _key_where(src, label):
+    """Anahtarın kaynağı rozette: 'Pano: not', 'anahtar alanı', 'birleşik: … + …'."""
+    if src == "pinned":
+        return f"Pano: {label}"
+    if src == "combo":
+        return f"birleşik: {label}"
+    return _KEY_SOURCE_LABEL.get(src, "")
+
+
 def next_stage_label(stage):
     """'OpenSSL enc / CryptoJS (Salted__) — parola gerekli; gzip' gibi tek satır."""
     parts = []
@@ -1775,9 +1811,7 @@ def magic_key_label(steps):
         derive = spec.get("derive")
         if derive and derive != "raw":
             key = f"{key} ({derive})"
-        src = spec.get("key_source")
-        where = (f"Pano: {spec.get('key_label', '')}" if src == "pinned"
-                 else _KEY_SOURCE_LABEL.get(src, ""))
+        where = _key_where(spec.get("key_source"), spec.get("key_label", ""))
         labels.append(f"{key} · {where}" if where else key)
     return " → ".join(labels)
 
@@ -2233,7 +2267,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             mx = _mixed_meaning(text)
             if mx >= _EN_MIN:
                 en = max(en, mx)
-        if en >= _EN_MIN and BRUTE_ECHO_FILTER and any(_key_echo(text, k) for k in key_pool):
+        if en >= _EN_MIN and BRUTE_ECHO_FILTER and any(_key_echo(text, k) for k in echo_keys):
             # Anahtar yankısı (ör. XOR∘XOR ile anahtarın kendi tekrarı 'keykeykey…'): okunur ama
             # çözüm değil — adaylara değil "diğer okunur" listesine
             en = 0.0
@@ -2259,8 +2293,16 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         # metin boyunda olabilir; sınırı geniş tutuyoruz.
         return 2 <= len(t) <= 512 and _printable_ratio(t) >= 0.9
 
-    key_set = set(k for k in base_keys if k.strip())
-    key_pool = [k for k in base_keys if k.strip()]
+    key_pool = list(dict.fromkeys(k for k in base_keys if k.strip()))
+    n_single = len(key_pool)
+    if KEY_COMBOS and len(key_pool) >= 2:
+        # ipucu birleştirme: başlangıç anahtarlarının ikili ekleri (bkz. KEY_COMBOS)
+        key_pool += list(dict.fromkeys(a + b for a in key_pool for b in key_pool
+                                       if a is not b and a + b not in key_pool))
+    key_set = set(key_pool)
+    n_combo = len(key_pool) - n_single     # birleşikler terfi sınırına (MAX_KEYS) sayılmaz
+    # yankı süzgeci birleşikleri saymaz: '1'+'2' → '12' gerçek metindeki '12'yi yankı sanmasın
+    echo_keys = key_pool[:n_single]
     seen = {s}
     # Yalnız kaydırmayla üretilmiş metinler. Kayıtları kendi turunda KISITLI genişletilir
     # (yalnız kaydırma-olmayan anahtarsız çözücüler); aynı metin sonradan kaydırma-olmayan bir
@@ -2370,11 +2412,12 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         # Bu turun çıktıları → sonraki turda anahtar adayı (son turda biriktirilmez)
         added = 0
         for t in level_new:
-            if len(key_pool) >= MAX_KEYS:
+            if len(key_pool) - n_combo >= MAX_KEYS:
                 break
             if is_keyish(t) and t not in key_set:
                 key_set.add(t)
                 key_pool.append(t)
+                echo_keys.append(t)
                 added += 1
         if added:
             _e(f"   (+{added} yeni anahtar adayı → havuz {len(key_pool)})")

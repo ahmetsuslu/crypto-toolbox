@@ -99,6 +99,11 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
     seçeneğini önerir.
   - **v1.31.2:** Tam Brute-Force'ta anahtar havuzundaki bir anahtarın yankısı olan çıktı
     (ör. iki XOR adımıyla anahtarın kendi tekrarı `keykeykey…`) artık aday sayılmaz.
+  - **v1.32.0 — ipucu birleştirme:** anahtar havuzundaki her iki anahtarın ayraçsız eki de
+    (iki sırayla) anahtar olarak denenir: Pano'da `harbor` ve `lantern` işaretliyse
+    `harborlantern` ve `lanternharbor` da denenir. Magic'te anahtar alanı + işaretli Pano,
+    Tam Brute-Force'ta başlangıç anahtarları birleşir. Önce bütün hedefler tek anahtarlarla,
+    sonra birleşiklerle denenir; rozet kaynağı `birleşik: Pano: ilk + Pano: ikinci` gösterir.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

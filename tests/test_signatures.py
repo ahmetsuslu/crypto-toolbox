@@ -277,5 +277,70 @@ class BruteEchoTest(unittest.TestCase):
         self.assertIn(up, [s[-1][2] for _sc, s in res["ranked"]][:3])
 
 
+class KeyComboTest(unittest.TestCase):
+    """v1.32: ipucu birleştirme — iki anahtarın ayraçsız eki de anahtar olarak denenir."""
+
+    MSG = b"The lighthouse keeper left the second map inside the blue wooden chest."
+
+    def ct(self, password):
+        return salted(self.MSG, hashlib.sha256(password.encode()).hexdigest(), random.Random(7))
+
+    def test_magic_joins_two_pinned_clues(self):
+        ct = self.ct("harborlanternmidnight")
+        st = AutoAnalyzeOp().rich(ct, {"depth": 2, "time_budget": None,
+                                       "_pinned_keys": [("lanternmidnight", "ikinci"),
+                                                        ("harbor", "ilk")]})
+        steps = st["ranked"][0][1]
+        self.assertEqual(steps[-1][2], self.MSG.decode())
+        self.assertEqual(A.magic_key_label(steps),
+                         "harborlanternmidnight (sha256hex) · birleşik: Pano: ilk + Pano: ikinci")
+        self.assertTrue(any("birleşik 2" in ln for ln in st["profile"]))
+        spec = steps[-1][3]
+        self.assertEqual(REG.get(spec["op"]).run(ct, dict(spec["values"])), self.MSG.decode())
+
+    def test_field_key_joins_a_pinned_clue(self):
+        ct = self.ct("lanternharbor")
+        st = AutoAnalyzeOp().rich(ct, {"depth": 2, "time_budget": None, "key": "lantern",
+                                       "_pinned_keys": [("harbor", "not")]})
+        self.assertEqual(st["ranked"][0][1][-1][2], self.MSG.decode())
+
+    def test_combos_can_be_turned_off(self):
+        ct = self.ct("harborlantern")
+        old = A.KEY_COMBOS
+        A.KEY_COMBOS = False
+        try:
+            st = AutoAnalyzeOp().rich(ct, {"depth": 2, "time_budget": None,
+                                           "_pinned_keys": [("harbor", "a"), ("lantern", "b")]})
+        finally:
+            A.KEY_COMBOS = old
+        self.assertFalse(any(s[-1][2] == self.MSG.decode() for _sc, s in st["ranked"]))
+
+    def test_single_key_adds_no_combo(self):
+        st = AutoAnalyzeOp().rich(self.ct("harbor"), {"depth": 2, "time_budget": None,
+                                                     "_pinned_keys": [("harbor", "a")]})
+        self.assertEqual(len(st["stats"]["keys"]), 1)
+        self.assertEqual(st["ranked"][0][1][-1][2], self.MSG.decode())
+
+    def test_single_keys_reach_deeper_targets_before_combos(self):
+        # inceleme bulgusu: 30 Pano maddesinin 870 birleşiği, kök hedefte bütçeyi bitirip
+        # hex katmanının altındaki 'Salted__' hedefine tek anahtar denenmeden aramayı kesiyordu
+        rnd = random.Random(3)
+        clues = ["".join(rnd.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(8)) for _ in range(29)]
+        ct = base64.b64decode(self.ct("harbor")).hex()
+        pins = [(c, "x") for c in clues] + [("harbor", "y")]
+        st = AutoAnalyzeOp().rich(ct, {"depth": 2, "_pinned_keys": pins})
+        self.assertIn(self.MSG.decode(), [s[-1][2] for _sc, s in st["ranked"]])
+
+    def test_brute_echo_filter_ignores_combos(self):
+        # '1' + '2' → '12' birleşiği, içinde '12' geçen gerçek çözümü yankı sanmamalı
+        pt = "The lighthouse keeper left the second map inside chest number 12 by the blue door."
+        res = A.unified_brute(base64.b64encode(pt.encode()).decode(), ["1", "2"], depth=1)
+        self.assertIn(pt, [s[-1][2] for _sc, s in res["ranked"]])
+
+    def test_brute_joins_start_keys(self):
+        res = A.unified_brute(self.ct("harborlantern"), ["lantern", "harbor"], depth=1)
+        self.assertIn(self.MSG.decode(), [s[-1][2] for _sc, s in res["ranked"]])
+
+
 if __name__ == "__main__":
     unittest.main()
