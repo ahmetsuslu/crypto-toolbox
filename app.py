@@ -98,6 +98,11 @@ def _excepthook(etype, value, tb):
 
 
 def main():
+    try:    # önceki otomatik güncellemeden kalan .old exe ve indirme klasörleri
+        from gui.updater import cleanup_after_update
+        cleanup_after_update()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName("Crypto Toolbox")
     sys.excepthook = _excepthook

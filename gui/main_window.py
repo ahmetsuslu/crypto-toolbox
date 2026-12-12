@@ -46,6 +46,7 @@ from .spiral_view import SpiralView
 from .tool_list import (PlusDelegate, ViewSwitch, FoldCompleter, FAVORITE_ROLE, resolve_tool,
                         category_hit, fold as _tool_fold)
 from .updater import UpdateChecker, RELEASES_URL, REPO_URL
+from . import updater as _updater
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
 from .flow import FlowDialog
@@ -921,6 +922,7 @@ class MainWindow(QMainWindow):
         self._update_label = None
         self._pinboard_msg = ""       # durum çubuğunda en son gösterilen pano uyarısı
         self._update_link = None      # (sürüm, adres): tema değişince bağlantı yeniden boyanır
+        self._update_dl = None        # süren otomatik güncelleme indirmesi (UpdateDownloader)
         self._flow_dlg = None         # tek (yeniden kullanılan) çözüm akışı penceresi
         self._tools_sizes = None      # F7 ile daraltılmadan önceki araç listesi : reçete oranı
         self._restore_params = None   # açılışta son araca yüklenecek kayıtlı parametreler
@@ -2369,22 +2371,135 @@ class MainWindow(QMainWindow):
         latest = latest.lstrip("v")
         if self._update_label is None:
             self._update_label = QLabel()
-            self._update_label.setOpenExternalLinks(True)
+            # bağlantı tarayıcıda açılmaz: tıklayınca güncelleme sorusu gelir (bkz. _offer_update)
+            self._update_label.linkActivated.connect(lambda *_: self._offer_update())
             self.statusBar().addPermanentWidget(self._update_label)
         self._update_link = (latest, url)
         self._paint_update_link(latest, url)
         self._update_status(f"Yeni sürüm mevcut: v{latest}", 6000)
-        if self._manual_check:
-            QMessageBox.information(self, "Güncelleme",
-                                    f"Yeni sürüm mevcut: v{latest}\n"
-                                    f"Mevcut sürüm: v{APP_VERSION}\n\nİndirmek için: {url}")
+        manual = self._manual_check
         self._manual_check = False
+        if manual:
+            self._offer_update()
+
+    # ---- otomatik güncelleme (v1.34) ----
+    def _offer_update(self):
+        """Yeni sürümü indirip kurmayı önerir; kaynaktan çalışırken yalnız bağlantı verir."""
+        if not self._update_link or getattr(self, "_update_dl", None) is not None:
+            return
+        latest, url = self._update_link
+        notes = f"{RELEASES_URL}/tag/v{latest}"
+        kind = _updater.install_kind()
+        box = QMessageBox(self)
+        box.setWindowTitle("Güncelleme")
+        box.setTextFormat(Qt.PlainText)
+        if kind == "source":
+            box.setIcon(QMessageBox.Information)
+            box.setText(f"Yeni sürüm mevcut: v{latest}\nMevcut sürüm: v{APP_VERSION}\n\n"
+                        "Kaynaktan çalıştırıldığı için otomatik güncellenmez; depoyu güncelleyin "
+                        f"ya da sürümü indirin:\n{url}")
+            b_notes = box.addButton("Sürüm sayfası", QMessageBox.ActionRole)
+            box.addButton("Kapat", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_notes:
+                QDesktopServices.openUrl(QUrl(notes))
+            return
+        how = ("kurulum dosyasını indirip eskisinin üzerine kuracak" if kind == "installed"
+               else "yeni exe'yi indirip bu dosyanın yerine koyacak")
+        box.setIcon(QMessageBox.Question)
+        box.setText(f"Yeni sürüm mevcut: v{latest}\nMevcut sürüm: v{APP_VERSION}\n\n"
+                    f"Şimdi güncellensin mi? Program {how} ve yeniden açılacak. Dosya GitHub'ın "
+                    "SHA-256 özetiyle doğrulanır. Ayarlar ve Pano korunur.")
+        b_go = box.addButton("Şimdi güncelle", QMessageBox.AcceptRole)
+        b_notes = box.addButton("Sürüm notları", QMessageBox.ActionRole)
+        box.addButton("Sonra", QMessageBox.RejectRole)
+        box.setDefaultButton(b_go)
+        box.exec()
+        if box.clickedButton() is b_notes:
+            QDesktopServices.openUrl(QUrl(notes))
+        elif box.clickedButton() is b_go:
+            self._start_update(latest, kind)
+
+    def _start_update(self, latest, kind):
+        from PySide6.QtWidgets import QProgressDialog
+        dl = _updater.UpdateDownloader(latest, kind, self)
+        self._update_dl = dl
+        prog = QProgressDialog(f"v{latest} indiriliyor…", "İptal", 0, 100, self)
+        prog.setWindowTitle("Güncelleme")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setAutoClose(False)
+        prog.setAutoReset(False)
+        prog.canceled.connect(dl.cancel)
+        self._update_prog = prog
+
+        def on_progress(got, total):
+            if total > 0:
+                prog.setValue(min(100, int(got * 100 / total)))
+                prog.setLabelText(f"v{latest} indiriliyor… {got // 1048576} / "
+                                  f"{total // 1048576} MB")
+
+        def finish():
+            self._update_dl = None
+            self._update_prog = None
+            prog.close()
+            prog.deleteLater()
+            dl.deleteLater()
+
+        def on_failed(err):
+            cancelled = dl._cancel
+            finish()
+            if cancelled:
+                self._say("Güncelleme iptal edildi", ms=4000)
+                return
+            QMessageBox.warning(self, "Güncelleme",
+                                f"Güncelleme yapılamadı: {err}\n\nSürümü elle indirebilirsiniz:\n"
+                                f"{RELEASES_URL}/tag/v{latest}")
+
+        def on_ok(path):
+            cancelled = dl._cancel
+            finish()
+            if cancelled:   # iptal, indirme bittikten sonra ama kurulumdan önce basıldı
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                self._say("Güncelleme iptal edildi", ms=4000)
+                return
+            self._install_update(path, kind, latest)
+
+        dl.progress.connect(on_progress)
+        dl.failed.connect(on_failed)
+        dl.finished_ok.connect(on_ok)
+        prog.setValue(0)
+        dl.start()
+
+    def _install_update(self, path, kind, latest):
+        try:
+            if kind == "installed":
+                _updater.apply_installer(path)
+            else:
+                _updater.apply_portable(path)
+        except _updater.UpdateError as e:
+            QMessageBox.warning(self, "Güncelleme",
+                                f"Güncelleme kurulamadı: {e}\n\nSürümü elle indirebilirsiniz:\n"
+                                f"{RELEASES_URL}/tag/v{latest}")
+            return
+        except OSError as e:
+            QMessageBox.warning(self, "Güncelleme",
+                                f"Güncelleme başlatılamadı ({type(e).__name__}).\n\n"
+                                f"{RELEASES_URL}/tag/v{latest}")
+            return
+        self._say(f"v{latest} kuruluyor; program yeniden açılacak…")
+        # durum kaydedilir, yardımcı pencereler kapanır; ardından uygulama çıkar
+        self.close()
+        QApplication.instance().quit()
 
     def _paint_update_link(self, latest, url):
         """'Yeni sürüm' bağlantısını tema rengiyle yazar (sürüm ve adres kaçışlanır)."""
         self._update_label.setText(
-            f'<a href="{html.escape(str(url), quote=True)}" style="color:{theme.css("err")};">'
-            f'🔔 Yeni sürüm v{html.escape(latest)} — indir</a>')
+            f'<a href="update" style="color:{theme.css("err")};">'
+            f'🔔 Yeni sürüm v{html.escape(latest)} — güncelle</a>')
 
     def _on_up_to_date(self, cur):
         if self._update_label is not None:

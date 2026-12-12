@@ -188,6 +188,21 @@ python app.py
 Dosyalar kod imzalı olmadığından Windows SmartScreen ilk açılışta "Windows bilgisayarınızı
 korudu" diyebilir: **Ek bilgi → Yine de çalıştır**.
 
+### Otomatik güncelleme (v1.34.0+)
+
+**Yardım → Güncellemeleri denetle** (ya da açılıştaki denetimden sonra durum çubuğundaki
+"🔔 Yeni sürüm — güncelle" bağlantısı) yeni sürüm varsa "Şimdi güncelle" önerir:
+
+- Kurulu sürüm kurulum dosyasını indirir, sessizce eskisinin üzerine kurar ve programı yeniden
+  açar; taşınabilir exe yeni exe'yi indirip kendi yerine koyar ve yeniden açılır (eski dosya
+  `CryptoToolbox.exe.old` olarak kalır, sonraki açılışta silinir).
+- Dosya bilgisi yalnız bu deponun GitHub sürüm kaydından alınır; indirilen dosyanın boyutu ve
+  **SHA-256 özeti** sürüm kaydındaki özetle eşleşmezse dosya silinir ve hiçbir şey çalıştırılmaz.
+- Ayarlar ve Pano kullanıcı profilinde durduğu için güncellemeden etkilenmez. Kaynaktan
+  (`python app.py`) çalışırken otomatik güncelleme yoktur, sürüm sayfası açılır.
+  `CRYPTO_TOOLBOX_NO_UPDATE=1` denetimi tamamen kapatır.
+- Güncelleyici v1.34.0 ile geldi: daha eski sürümler bir kez elle güncellenmelidir.
+
 ### Kendiniz derlemek
 
 Derleme tarifi depodaki `CryptoToolbox.spec` dosyasıdır (tek dosya, pencereli exe;

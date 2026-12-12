@@ -1343,7 +1343,8 @@ class UpdateLabelTest(_Base):
         for ver in ("9.9.9", "v2", "1.25.0-rc1", "1.24.0.1"):
             self.w._on_update_available(ver, self.URL)
             hrefs, text = self._links()
-            self.assertEqual(hrefs, {self.URL}, ver)
+            # bağlantı tarayıcıya gitmez; tıklayınca güncelleme sorusu açılır (v1.34)
+            self.assertEqual(hrefs, {"update"}, ver)
             self.assertIn(ver, text)
             self.assertIn(ver, self.w.statusBar().currentMessage())
 
@@ -1369,7 +1370,7 @@ class UpdateLabelTest(_Base):
         self.w._on_update_available('9.9.9</a><a href="https://example.invalid/">x', self.URL)
         self.assertEqual(self.w._update_label.text(), good)
         hrefs, _ = self._links()
-        self.assertEqual(hrefs, {self.URL})
+        self.assertEqual(hrefs, {"update"})
 
     def test_url_is_escaped(self):
         self.w._on_update_available("9.9.9", 'https://ornek.invalid/a"><b>x</b>')
