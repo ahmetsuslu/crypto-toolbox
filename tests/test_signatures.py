@@ -278,7 +278,8 @@ class BruteEchoTest(unittest.TestCase):
 
 
 class KeyComboTest(unittest.TestCase):
-    """v1.32: ipucu birleştirme — iki anahtarın ayraçsız eki de anahtar olarak denenir."""
+    """İpucu birleştirme (v1.32 ikili → v1.33 çoklu): havuzdaki anahtarların her sıralı
+    altkümesi birleştirilip denenir."""
 
     MSG = b"The lighthouse keeper left the second map inside the blue wooden chest."
 
@@ -339,6 +340,50 @@ class KeyComboTest(unittest.TestCase):
 
     def test_brute_joins_start_keys(self):
         res = A.unified_brute(self.ct("harborlantern"), ["lantern", "harbor"], depth=1)
+        self.assertIn(self.MSG.decode(), [s[-1][2] for _sc, s in res["ranked"]])
+
+    # --- v1.33: çoklu parça, her sıralı altküme ------------------------------
+
+    def test_combo_generator_makes_all_ordered_subsets(self):
+        singles = [("a", "pinned", "A"), ("b", "pinned", "B"), ("c", "pinned", "C")]
+        combos, trunc = A._key_combos(singles, 10_000)
+        keys = [k for k, _s, _l in combos]
+        # 2'li (6) + 3'lü (6) sıralı altküme
+        self.assertEqual(set(keys),
+                         {"ab", "ba", "ac", "ca", "bc", "cb",
+                          "abc", "acb", "bac", "bca", "cab", "cba"})
+        self.assertFalse(trunc)
+        self.assertTrue(all(src == "combo" for _k, src, _l in combos))
+        self.assertIn("Pano: A + Pano: B + Pano: C", [l for _k, _s, l in combos])
+
+    def test_combo_generator_respects_the_cap(self):
+        singles = [(c, "pinned", c) for c in "abcde"]
+        combos, trunc = A._key_combos(singles, 7)
+        self.assertEqual(len(combos), 7)
+        self.assertTrue(trunc)
+
+    def test_combo_cap_not_tripped_by_duplicates(self):
+        # inceleme bulgusu: kalan dizilişler yalnız kopyaysa "tavana takıldı" yanlış dönmesin
+        combos, trunc = A._key_combos([("a", "pinned", "a"), ("aa", "pinned", "aa")], 1)
+        self.assertEqual([k for k, _s, _l in combos], ["aaa"])
+        self.assertFalse(trunc)
+
+    def test_magic_joins_a_scrambled_subset_of_many_clues(self):
+        # doğru anahtar = over+the+moon (Pano sırası değil: 5., 2., 4. maddeler); 'decoy' ve
+        # 'silver' kullanılmaz. Program sırayı varsaymadan dizilişi kurar.
+        ct = self.ct("overthemoon")
+        pins = [("silver", "s"), ("the", "t"), ("moon", "m"), ("over", "o")]
+        st = AutoAnalyzeOp().rich(ct, {"depth": 2, "time_budget": None, "_pinned_keys": pins})
+        steps = st["ranked"][0][1]
+        self.assertEqual(steps[-1][2], self.MSG.decode())
+        self.assertEqual(A.magic_key_label(steps),
+                         "overthemoon (sha256hex) · birleşik: Pano: o + Pano: t + Pano: m")
+        spec = steps[-1][3]
+        self.assertEqual(REG.get(spec["op"]).run(ct, dict(spec["values"])), self.MSG.decode())
+
+    def test_brute_joins_a_scrambled_subset(self):
+        res = A.unified_brute(self.ct("overthemoon"),
+                              ["silver", "the", "moon", "over"], depth=1)
         self.assertIn(self.MSG.decode(), [s[-1][2] for _sc, s in res["ranked"]])
 
 

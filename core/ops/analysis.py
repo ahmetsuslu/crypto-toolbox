@@ -6,6 +6,7 @@ import binascii
 import codecs
 import hashlib
 import hmac as _hmac
+import itertools
 import math
 import re
 import time
@@ -565,10 +566,18 @@ MAGIC_SCORING_V2 = True
 #: Otomatik analizin hafif anahtarlı katmanı (genel/alan anahtarı + işaretli Pano anahtarları).
 #: False → `key` alanı görünür kalır ama katman çalışmaz.
 MAGIC_KEYED = True
-#: İpucu birleştirme: havuzdaki her iki anahtarın birbirine eklenmiş hali (iki sırayla, ayraçsız;
-#: ör. Pano'da 'jacque' ve 'fresco…' → 'jacquefresco…' ve 'frescojacque') de anahtar olarak
-#: denenir. Magic'te işaretli Pano + alan/genel anahtar, Tam Brute-Force'ta başlangıç anahtarları.
+#: İpucu birleştirme: havuzdaki anahtarların her SIRALI altkümesi (2'den havuz boyuna kadar, her
+#: dizilişte, ayraçsız) birleştirilip anahtar olarak denenir. Böylece Pano'daki parçalar sırası
+#: bilinmeden kurulur: 'jacque','fresco','give','it','…principle' → 'jacquefrescogiveit…principle'
+#: ve diğer tüm dizilişler. Sıralı altküme sayısı parça sayısıyla fak­töriyel büyür; üretim
+#: aşağıdaki tavanlarla sınırlanır ve tavan aşılırsa girdi profili/akış bunu bildirir.
+#: Magic'te işaretli Pano + alan/genel anahtar birleşir, Tam Brute-Force'ta başlangıç anahtarları.
 KEY_COMBOS = True
+#: Birleşik anahtar üretim tavanı: Magic (süre bütçesine ek bir güvenlik sınırı) ve Tam
+#: Brute-Force (kullanıcı durdurana dek geniş). Üretim artan altküme boyuyla (önce 2'li, sonra
+#: 3'lü…) ilerler; tavana gelince durur ve kaçının elendiğini bildirir.
+KEY_COMBO_MAX_MAGIC = 20000
+KEY_COMBO_MAX_BRUTE = 200000
 
 #: Otomatik analizin her katmanda denediği ek ucuz adımlar (URL, HTML, Quoted-Printable,
 #: sıkıştırma açma, Base36, Base62). False → araçlar kayıtta kalır, Magic kullanmaz.
@@ -1373,6 +1382,7 @@ class AutoAnalyzeOp(Operation):
         sources = str(p.get("key_sources", KEY_SOURCES_PINNED))
         pool = []               # (anahtar, kaynak, etiket)
         skipped_keys = 0
+        combo_trunc = False
         if v2 and MAGIC_KEYED and sources != KEY_SOURCES_OFF:
             k0 = str(p.get("key") or "")
             if k0.strip():
@@ -1391,17 +1401,8 @@ class AutoAnalyzeOp(Operation):
                     if kt.strip() and all(kt != q[0] for q in pool):
                         pool.append((kt, "pinned", str(lab) or "Pano"))
             if KEY_COMBOS and len(pool) >= 2:
-                singles = list(pool)
-                have = {q[0] for q in pool}
-                for ka, sa, la in singles:
-                    for kb, sb, lb in singles:
-                        if ka is kb:
-                            continue
-                        kc = ka + kb
-                        if kc not in have:
-                            have.add(kc)
-                            pool.append((kc, "combo",
-                                         f"{_key_where(sa, la)} + {_key_where(sb, lb)}"))
+                combos, combo_trunc = _key_combos(list(pool), KEY_COMBO_MAX_MAGIC)
+                pool.extend(combos)
         top_n = max(1, int(p.get("top_n", 3)))
         # Süre bütçesi aramayı kapsar; girdi profili (480 KB'ta yarım saniyeyi bulabilir) dışarıda.
         t0 = time.monotonic()
@@ -1698,6 +1699,10 @@ class AutoAnalyzeOp(Operation):
             profile.append(f"Anahtarlar: {len(pool)} (genel/alan {n_glob} + Pano {n_pin}"
                            + (f" + birleşik {n_combo}" if n_combo else "")
                            + f") · anahtar×düğüm {key_pairs[0]}/{key_pairs[1]}")
+            if combo_trunc:
+                profile.append(f"İpucu birleştirme: üretim tavanına ({KEY_COMBO_MAX_MAGIC}) "
+                               "takıldı; daha uzun dizilişler denenmedi (Tam Brute-Force daha "
+                               "geniş dener).")
             if n_pin:
                 profile.append("Pano anahtarları kullanıldı (kayda girmez)")
         if skipped_keys:
@@ -1780,6 +1785,26 @@ class AutoAnalyzeOp(Operation):
 
 
 _KEY_SOURCE_LABEL = {"global": "genel anahtar", "field": "anahtar alanı"}
+
+
+def _key_combos(singles, limit):
+    """`singles`: (anahtar, kaynak, etiket) listesi. Her SIRALI altkümeyi (boy ≥ 2) birleştirip
+    (birleşik_anahtar, "combo", "kaynakA + kaynakB + …") üretir; artan boyla ilerler, metne göre
+    tekilleştirir, en çok `limit` tane döndürür. Dönen: (combolar, tavana_takıldı_mı)."""
+    out = []
+    seen = {k for k, _s, _l in singles}
+    n = len(singles)
+    for r in range(2, n + 1):
+        for perm in itertools.permutations(singles, r):
+            kc = "".join(part[0] for part in perm)
+            if kc in seen:
+                continue            # kopya: tavan denetiminden önce elenir (yanlış "takıldı" olmasın)
+            if len(out) >= limit:
+                return out, True    # tavan: ÜRETİLECEK yeni bir birleşik gerçekten atlanıyor
+            seen.add(kc)
+            where = " + ".join(_key_where(part[1], part[2]) for part in perm)
+            out.append((kc, "combo", where))
+    return out, False
 
 
 def _key_where(src, label):
@@ -2295,10 +2320,12 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
 
     key_pool = list(dict.fromkeys(k for k in base_keys if k.strip()))
     n_single = len(key_pool)
+    combo_trunc = False
     if KEY_COMBOS and len(key_pool) >= 2:
-        # ipucu birleştirme: başlangıç anahtarlarının ikili ekleri (bkz. KEY_COMBOS)
-        key_pool += list(dict.fromkeys(a + b for a in key_pool for b in key_pool
-                                       if a is not b and a + b not in key_pool))
+        # ipucu birleştirme: başlangıç anahtarlarının sıralı altkümeleri (bkz. KEY_COMBOS)
+        singles = [(k, "", "") for k in key_pool]
+        combos, combo_trunc = _key_combos(singles, KEY_COMBO_MAX_BRUTE)
+        key_pool += [kc for kc, _s, _l in combos]
     key_set = set(key_pool)
     n_combo = len(key_pool) - n_single     # birleşikler terfi sınırına (MAX_KEYS) sayılmaz
     # yankı süzgeci birleşikleri saymaz: '1'+'2' → '12' gerçek metindeki '12'yi yankı sanmasın
@@ -2349,6 +2376,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         level_new.append(out)
         nxt.append((nsteps, out, is_shift))
 
+    if n_combo:
+        _e(f"İpucu birleştirme: {n_single} anahtar → {n_combo} sıralı birleşik"
+           + (f" (üretim tavanı {KEY_COMBO_MAX_BRUTE} aşıldı; daha uzun dizilişler atlandı)"
+              if combo_trunc else ""))
     levels = max(1, int(depth))
     for level in range(levels if frontier else 0):
         _e("")

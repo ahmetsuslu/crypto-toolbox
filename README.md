@@ -104,6 +104,12 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
     `harborlantern` ve `lanternharbor` da denenir. Magic'te anahtar alanı + işaretli Pano,
     Tam Brute-Force'ta başlangıç anahtarları birleşir. Önce bütün hedefler tek anahtarlarla,
     sonra birleşiklerle denenir; rozet kaynağı `birleşik: Pano: ilk + Pano: ikinci` gösterir.
+  - **v1.33.0 — çoklu parça birleştirme:** birleştirme artık iki parçayla sınırlı değil;
+    havuzdaki anahtarların **her sıralı altkümesi** (2'den havuz boyuna kadar, her dizilişte)
+    birleştirilip denenir. Böylece Pano'daki ipucu parçaları sırası bilinmeden kurulur
+    (`jacque`,`fresco`,`give`,`it`,`…` → `jacquefrescogiveit…` ve tüm diğer dizilişler). Sıralı
+    altküme sayısı parça sayısıyla faktöriyel büyüdüğü için üretim bir tavanla sınırlanır
+    (Magic 20.000, Tam Brute-Force 200.000); tavan aşılırsa girdi profili/akış bunu bildirir.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"
