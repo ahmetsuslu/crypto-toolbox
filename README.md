@@ -170,8 +170,17 @@ python app.py
 
 ## Hazır çalıştırılabilir (Windows)
 
-[Releases](https://github.com/ahmetsuslu/crypto-toolbox/releases) sayfasından
-`CryptoToolbox.exe` dosyasını indirip çift tıklayın (kurulum gerektirmez).
+[Releases](https://github.com/ahmetsuslu/crypto-toolbox/releases) sayfasında iki dosya var:
+
+- **`CryptoToolbox-Setup.exe` (önerilen):** kurulum sihirbazı. Yönetici izni istemez, programı
+  kendi hesabınıza kurar, Başlat menüsüne "Kripto Araç Kutusu" kısayolunu ekler (masaüstü
+  simgesi isteğe bağlı). Ayarlar → Uygulamalar'dan kaldırılabilir; yeni sürümün kurulumu
+  eskisinin üzerine kurulur. Ayarlar ve Pano kullanıcı profilinde durduğu için güncelleme ve
+  kaldırma bunlara dokunmaz.
+- **`CryptoToolbox.exe`:** taşınabilir sürüm; indirip çift tıklayın (kurulum gerektirmez).
+
+Dosyalar kod imzalı olmadığından Windows SmartScreen ilk açılışta "Windows bilgisayarınızı
+korudu" diyebilir: **Ek bilgi → Yine de çalıştır**.
 
 ### Kendiniz derlemek
 
@@ -181,6 +190,13 @@ Derleme tarifi depodaki `CryptoToolbox.spec` dosyasıdır (tek dosya, pencereli 
 ```powershell
 python -m pip install pyinstaller
 python -m PyInstaller --noconfirm CryptoToolbox.spec
+```
+
+Kurulum dosyası [Inno Setup 6](https://jrsoftware.org/isinfo.php) ile `installer/CryptoToolbox.iss`
+betiğinden üretilir (önce exe derlenmiş olmalı; çıktı `dist/CryptoToolbox-Setup.exe`):
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\CryptoToolbox.iss
 ```
 
 Sonuç `dist/CryptoToolbox.exe`. (Komut satırı bayraklarıyla `app.py`'yi doğrudan
