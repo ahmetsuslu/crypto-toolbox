@@ -343,5 +343,22 @@ class OfferUpdateTest(unittest.TestCase):
         self.assertIn("SHA-256", warn.call_args[0][2])
 
 
+class InstallerScriptTest(unittest.TestCase):
+    """v1.34.2: kurulum, açık programı kendi yardımcısıyla kapatır (Restart Manager onefile'ın
+    penceresiz başlatıcısını kapatamaz)."""
+
+    def test_iss_runs_close_helper_before_restart_manager(self):
+        root = Path(__file__).resolve().parent.parent / "installer"
+        iss = (root / "CryptoToolbox.iss").read_text(encoding="utf-8-sig")
+        self.assertIn('Source: "close_app.ps1"; Flags: dontcopy', iss)
+        self.assertIn("function PrepareToInstall(var NeedsRestart: Boolean): String;", iss)
+        self.assertIn("ExtractTemporaryFile('close_app.ps1')", iss)
+        self.assertIn("{sys}\\WindowsPowerShell\\v1.0\\powershell.exe", iss)
+        ps1 = (root / "close_app.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("ExecutablePath -ieq $Target", ps1, "yalnız kurulum klasöründeki kopya")
+        self.assertIn("EnumWindows", ps1, "bütün pencerelere WM_CLOSE")
+        self.assertIn("@(Get-Own).Count", ps1)
+
+
 if __name__ == "__main__":
     unittest.main()

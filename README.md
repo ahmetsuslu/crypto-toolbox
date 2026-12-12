@@ -205,6 +205,11 @@ korudu" diyebilir: **Ek bilgi → Yine de çalıştır**.
 - **v1.34.1:** kurulum, programın kendi süreçleri tamamen kapandıktan sonra başlar (açık kalan
   bir süreç kurulumu iptal ettirmesin); kurulum yine de iptal olursa eski program yeniden açılır
   ve "Güncelleme kurulamadı" bildirir.
+- **v1.34.2:** yeni sürüm, GitHub'daki **en son yayın** kaydından okunur (depodaki `VERSION`
+  dosyası önbellek yüzünden birkaç dakika eski kalabiliyordu ve sürüm dosyaları yüklenmeden
+  önce değişiyordu). Kurulum dosyası, açık programı (tek dosyalık exe'nin iki süreciyle birlikte)
+  kendisi kapatır — elle kurulumda önce sorar; "uygulamalar kapatılamadı" hatası çıkmaz. Başka
+  klasördeki taşınabilir kopyalara dokunulmaz.
 
 ### Kendiniz derlemek
 

@@ -49,12 +49,22 @@ RestartApplications=no
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[CustomMessages]
+turkish.AppRunningAsk=%1 şu anda açık. Kurulumun devam edebilmesi için kapatılacak (kaydedilmemiş girdiler kaybolabilir).%n%nKapatılsın mı?
+english.AppRunningAsk=%1 is running. It will be closed so that setup can continue (unsaved input may be lost).%n%nClose it?
+turkish.AppCloseCancelled=Kurulum iptal edildi: %1 açık.
+english.AppCloseCancelled=Setup was cancelled: %1 is running.
+turkish.AppCloseFailed=%1 kapatılamadı. Lütfen programı kapatıp kurulumu yeniden başlatın.
+english.AppCloseFailed=%1 could not be closed. Please close it and run setup again.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+; kurulumdan önce açık programı kapatan yardımcı (kurulmaz; bkz. PrepareToInstall)
+Source: "close_app.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
@@ -73,6 +83,41 @@ var
 function ShouldRelaunch: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+{ Açık programı kapatan yardımcı (close_app.ps1). Dönüş: yardımcının çıkış kodu, çalıştırılamazsa -1. }
+function RunCloseHelper(Mode: String): Integer;
+var
+  RC: Integer;
+  Params: String;
+begin
+  Result := -1;
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+            ExpandConstant('{tmp}\close_app.ps1') + '" ' + Mode + ' "' +
+            ExpandConstant('{app}\{#AppExe}') + '"';
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE,
+          ewWaitUntilTerminated, RC) then
+    Result := RC;
+  Log('close_app.ps1 ' + Mode + ' -> ' + IntToStr(Result) + ' (' + Params + ')');
+end;
+
+{ Restart Manager'dan ÖNCE çalışır: bu kurulumun klasöründeki program açıksa (iki süreciyle
+  birlikte) kapatılır. Etkileşimli kurulumda önce sorulur; sessiz kurulumda (otomatik güncelleme)
+  sorulmaz. Yardımcı çalıştırılamazsa Restart Manager'ın kendi denetimine bırakılır. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  ExtractTemporaryFile('close_app.ps1');
+  if RunCloseHelper('check') <> 2 then
+    exit;
+  if (not WizardSilent) and
+     (MsgBox(FmtMessage(CustomMessage('AppRunningAsk'), ['{#AppName}']), mbConfirmation, MB_OKCANCEL) <> IDOK) then
+  begin
+    Result := FmtMessage(CustomMessage('AppCloseCancelled'), ['{#AppName}']);
+    exit;
+  end;
+  if RunCloseHelper('close') <> 0 then
+    Result := FmtMessage(CustomMessage('AppCloseFailed'), ['{#AppName}']);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

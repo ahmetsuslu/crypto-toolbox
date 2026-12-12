@@ -603,9 +603,11 @@ class _FakeResponse:
 
 
 class UpdaterTest(unittest.TestCase):
-    """capraz-10 / guidiger-10: uzak VERSION içeriği doğrulanmadan kullanılmamalı."""
+    """capraz-10 / guidiger-10: uzak sürüm doğrulanmadan kullanılmamalı. v1.34.2'den beri sürüm
+    GitHub API'deki en son yayın kaydının `tag_name` alanından okunur; `_check(etiket)` etiketi
+    sahte bir yayın JSON'una koyar, `raw=True` gövdeyi olduğu gibi verir."""
 
-    def _check(self, body, current="1.24.0"):
+    def _check(self, body, current="1.24.0", raw=False):
         import gui.updater as up
         _env.qapp()
         chk = up.UpdateChecker()
@@ -614,6 +616,9 @@ class UpdaterTest(unittest.TestCase):
         chk.update_available.connect(lambda v, url: got.append(("update", v)))
         chk.up_to_date.connect(lambda v: got.append(("current", v)))
         chk.failed.connect(lambda err: got.append(("failed", err)))
+        if not raw:
+            body = json.dumps({"tag_name": body.decode("utf-8") if isinstance(body, bytes) else body,
+                               "assets": []})
         self.resp = _FakeResponse(body if isinstance(body, bytes) else body.encode("utf-8"))
         with mock.patch.object(up.urllib.request, "urlopen", return_value=self.resp):
             chk._run()
@@ -637,13 +642,35 @@ class UpdaterTest(unittest.TestCase):
                 self.assertNotIn("<", err, "uzak içerik hata iletisine gömülmemeli")
                 self.assertLess(len(err), 200)
 
+    def test_non_json_or_missing_tag_is_a_failure(self):
+        for body in ("<html>rate limit</html>", "1.25.0", "", json.dumps({"name": "x"}),
+                     json.dumps({"tag_name": 125}), json.dumps(["v1.25.0"]),
+                     json.dumps({"tag_name": "v9.9.9", "pad": "x" * 1_100_000})):
+            with self.subTest(body=body[:30]):
+                kind, err = self._check(body, raw=True)
+                self.assertEqual(kind, "failed")
+                self.assertNotIn("<", err)
+
+    def test_uses_latest_release_api_not_raw_version_file(self):
+        import gui.updater as up
+        self.assertEqual(up.LATEST_RELEASE_URL,
+                         "https://api.github.com/repos/ahmetsuslu/crypto-toolbox/releases/latest")
+        seen = []
+        chk = up.UpdateChecker()
+        chk.failed.connect(lambda e: None)
+        with mock.patch.object(up.urllib.request, "urlopen",
+                               side_effect=lambda req, timeout=None: seen.append(req.full_url) or
+                               _FakeResponse(b'{"tag_name": "v1.0.0"}')):
+            chk._run()
+        self.assertEqual(seen, [up.LATEST_RELEASE_URL])
+
     def test_valid_versions(self):
         self.assertEqual(self._check("1.25.0\n"), ("update", "1.25.0"))
         self.assertEqual(self._check("1.24.0"), ("current", "1.24.0"))
         self.assertEqual(self._check("1.23.9"), ("current", "1.24.0"))
         self.assertEqual(self._check("v2.0.0"), ("update", "2.0.0"))
         self.assertEqual(self._check("1.24.0.1"), ("update", "1.24.0.1"), "4. bileşen yok sayılmamalı")
-        self.assertEqual(self._check("\ufeff1.25.0\r\n".encode("utf-8")), ("update", "1.25.0"))
+        self.assertEqual(self._check(" v1.25.0 \n"), ("update", "1.25.0"))
 
     def test_versions_of_different_length_compare_equal(self):
         self.assertEqual(self._check("1.24.0", current="1.24"), ("current", "1.24"))
@@ -653,7 +680,9 @@ class UpdaterTest(unittest.TestCase):
 
     def test_response_read_is_bounded(self):
         self._check("1.25.0")
-        self.assertTrue(self.resp.asked and all(n is not None and 0 < n <= 256 for n in self.resp.asked),
+        import gui.updater as up
+        self.assertTrue(self.resp.asked and all(n is not None and 0 < n <= up._MAX_LATEST + 1
+                                                for n in self.resp.asked),
                         f"yanıt sınırsız okunmamalı: {self.resp.asked}")
 
     def test_http_error_is_a_failure(self):

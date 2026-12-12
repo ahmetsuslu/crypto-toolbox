@@ -1,7 +1,9 @@
 """GitHub deposundan güncelleme denetimi ve otomatik güncelleme (arka planda, engellemeden).
 
-Denetim: depodaki `VERSION` dosyasını okur, yereldeki sürümle karşılaştırır ve daha yenisi
-varsa sinyal yayar. Ağ hatalarında sessizce geçer.
+Denetim (v1.34.2): GitHub API'deki EN SON YAYIN kaydının etiketini (tag_name) okur. Depodaki
+`VERSION` dosyası kullanılmaz: raw.githubusercontent.com onu 5 dk önbellekte tutar ve dosya,
+sürüm dosyaları yüklenmeden önce değişir (yeni sürüm görünür ama indirilemez). Yayın kaydı ise
+ancak yayın oluşturulunca görünür. Ağ hatalarında sessizce geçer.
 
 Otomatik güncelleme (v1.34): sürüm dosyası bilgisi YALNIZ bu deponun GitHub API'sindeki sürüm
 kaydından alınır; dosya HTTPS ile indirilir, boyutu ve SHA-256 özeti API'nin `digest` alanıyla
@@ -29,8 +31,8 @@ from PySide6.QtCore import QObject, Signal
 from core.appdirs import updates_disabled
 from core.version import APP_VERSION, GITHUB_OWNER, GITHUB_REPO
 
-RAW_VERSION_URL = (f"https://raw.githubusercontent.com/"
-                   f"{GITHUB_OWNER}/{GITHUB_REPO}/main/VERSION")
+LATEST_RELEASE_URL = (f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}"
+                      "/releases/latest")
 RELEASES_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"
 REPO_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
 
@@ -38,7 +40,7 @@ REPO_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
 # Uzak VERSION dosyasının kabul edilen TEK biçimi: 2-4 sayısal bileşen (başta "v" olabilir).
 # Başka her yanıt (vekil/engelleme sayfası, HTML, ön-sürüm eki…) denetim hatası sayılır.
 _VERSION_RE = re.compile(r"v?([0-9]{1,9}(?:\.[0-9]{1,9}){1,3})")
-_MAX_BODY = 64      # yanıttan okunan en çok bayt (sürüm dizesi birkaç karakterdir)
+_MAX_LATEST = 1_000_000     # en son yayın kaydı JSON'u (birkaç KB) için üst sınır
 
 
 def _parse(v: str):
@@ -66,12 +68,17 @@ class UpdateChecker(QObject):
 
     def _run(self):
         try:
-            req = urllib.request.Request(RAW_VERSION_URL,
-                                         headers={"User-Agent": "CryptoToolbox-UpdateCheck"})
-            with urllib.request.urlopen(req, timeout=6) as r:
-                body = r.read(_MAX_BODY + 1)
-            m = (_VERSION_RE.fullmatch(body.decode("utf-8-sig", "replace").strip())
-                 if len(body) <= _MAX_BODY else None)
+            req = urllib.request.Request(LATEST_RELEASE_URL, headers={
+                "User-Agent": "CryptoToolbox-UpdateCheck", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                body = r.read(_MAX_LATEST + 1)
+            tag = None
+            if len(body) <= _MAX_LATEST:
+                try:
+                    tag = json.loads(body.decode("utf-8")).get("tag_name")
+                except Exception:
+                    tag = None
+            m = _VERSION_RE.fullmatch(tag.strip()) if isinstance(tag, str) else None
             if m is None:
                 # uzak içerik iletiye KONMAZ (arayüzde zengin metin olarak yorumlanabilir)
                 raise ValueError("sunucudan sürüm numarası yerine beklenmeyen bir yanıt geldi")
