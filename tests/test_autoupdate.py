@@ -184,13 +184,37 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(self.exe.read_bytes(), b"OLD")
         self.assertEqual(spawned, [])
 
-    def test_installer_is_silent_and_relaunches(self):
+    def test_installer_waits_for_own_processes_then_runs_silent_setup(self):
         spawned = []
-        up.apply_installer(self.new, spawn=spawned.append)
-        args = spawned[0]
-        self.assertEqual(args[0], self.new)
-        for flag in ("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"):
-            self.assertIn(flag, args)
+        old = self.d / "O’Brien it's ; $x" / "CryptoToolbox.exe"
+        up.apply_installer(self.new, spawn=lambda cmd, cwd=None, env_extra=None:
+                           spawned.append((cmd, cwd, env_extra)),
+                           wait_pids=[111, 222], old_exe=old)
+        cmd, cwd, env = spawned[0]
+        self.assertTrue(cmd[0].lower().endswith(r"system32\windowspowershell\v1.0\powershell.exe"),
+                        "PowerShell tam yoldan çağrılmalı")
+        self.assertIn("-EncodedCommand", cmd)
+        script = __import__("base64").b64decode(cmd[-1]).decode("utf-16-le")
+        self.assertEqual(script, up._INSTALLER_SCRIPT, "betik sabit: yol gömülmez")
+        for flag in ("'/SILENT'", "'/SUPPRESSMSGBOXES'", "'/NORESTART'", "'/RELAUNCH=1'",
+                     "Wait-Process", "--update-failed"):
+            self.assertIn(flag, script)
+        self.assertEqual(env, {"CTB_SETUP": str(self.new), "CTB_OLDEXE": str(old),
+                               "CTB_WAIT_PIDS": "111,222"})
+        self.assertEqual(cwd, str(self.new.parent))
+
+    def test_installer_refuses_missing_setup(self):
+        with self.assertRaises(up.UpdateError):
+            up.apply_installer(self.d / "gone.exe", spawn=lambda *a, **k: self.fail("spawned"),
+                               wait_pids=[], old_exe=self.exe)
+
+    def test_own_pids_skips_foreign_parent(self):
+        with mock.patch.object(up.sys, "frozen", True, create=True), \
+                mock.patch.object(up, "_proc_path", return_value=r"C:\Windows\explorer.exe"):
+            self.assertEqual(up._own_pids(), [os.getpid()])
+        with mock.patch.object(up.sys, "frozen", True, create=True), \
+                mock.patch.object(up, "_proc_path", return_value=up.sys.executable):
+            self.assertEqual(up._own_pids(), [os.getpid(), os.getppid()])
 
     def test_spawn_env_drops_pyinstaller_state(self):
         env = up.clean_env({"PATH": "x", "_PYI_APPLICATION_HOME_DIR": "C:/t/_MEI1",
@@ -284,6 +308,11 @@ class OfferUpdateTest(unittest.TestCase):
             _env.pump(20)
         ap.assert_not_called()
         quit_.assert_not_called()
+
+    def test_update_failed_report(self):
+        with mock.patch("gui.main_window.QMessageBox.warning") as warn:
+            self.w.report_update_failed()
+        self.assertIn("kurulamadı", warn.call_args[0][2])
 
     def test_failure_does_not_quit(self):
         from PySide6.QtCore import QObject, Signal

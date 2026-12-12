@@ -67,7 +67,35 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: ShouldRelaunch
 
 [Code]
+var
+  InstallDone: Boolean;
+
 function ShouldRelaunch: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssDone then
+    InstallDone := True;
+end;
+
+{ Otomatik güncellemede kurulum iptal olursa (ör. dosya kullanımda) eski program
+  '--update-failed' ile yeniden açılır; program kullanıcıya bunu bildirir. }
+procedure DeinitializeSetup;
+var
+  OldExe: String;
+  RC: Integer;
+begin
+  if (not InstallDone) and ShouldRelaunch then
+  begin
+    OldExe := ExpandConstant('{param:OLDEXE|}');
+    Log('Update not completed; reopening previous program: ' + OldExe);
+    if (OldExe <> '') and FileExists(OldExe) then
+    begin
+      if not Exec(OldExe, '--update-failed', ExtractFilePath(OldExe), SW_SHOWNORMAL, ewNoWait, RC) then
+        Log('Could not reopen previous program: ' + SysErrorMessage(RC));
+    end;
+  end;
 end;

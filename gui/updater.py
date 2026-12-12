@@ -11,6 +11,7 @@ dosyasıyla sessizce üzerine kurulur; taşınabilir exe kendini yenisiyle deği
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -209,13 +210,17 @@ def clean_env(env=None):
     return env
 
 
-def _spawn(args):
+def _spawn(args, cwd=None, env_extra=None):
     """Ayrık süreç başlatır (bu uygulama kapanınca da çalışmaya devam eder)."""
     flags = 0
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        if Path(str(args[0])).name.lower() == "powershell.exe":
+            flags |= subprocess.CREATE_NO_WINDOW
+            flags &= ~subprocess.DETACHED_PROCESS     # ikisi birlikte verilemez
     subprocess.Popen([str(a) for a in args], close_fds=True, creationflags=flags,
-                     cwd=str(Path(args[0]).parent), env=clean_env())
+                     cwd=cwd or str(Path(str(args[0])).parent),
+                     env={**clean_env(), **(env_extra or {})})
 
 
 def apply_portable(new_exe, exe=None, spawn=_spawn):
@@ -263,11 +268,93 @@ def apply_portable(new_exe, exe=None, spawn=_spawn):
     spawn([exe])
 
 
-def apply_installer(setup, spawn=_spawn):
-    """Kurulu sürüm: kurulum dosyası sessiz kipte başlatılır; uygulamayı kapatıp eskisinin
-    üzerine kurar ve (RELAUNCH=1) programı yeniden açar."""
-    spawn([setup, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-           "/RELAUNCH=1"])
+UPDATE_FAILED_ARG = "--update-failed"
+
+
+def _powershell():
+    """PowerShell'in TAM yolu: çıplak ad, CreateProcess'in arama sırası yüzünden programın ya da
+    çalışma klasörünün içindeki başka bir powershell.exe'yi çalıştırabilirdi."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+#: Betik SABİTTİR; yollar betiğe gömülmez, ortam değişkeniyle geçer (yollardaki ’ ‘ ' ; $ `
+#: gibi karakterler betiği bozamaz ya da betiğe kod sokamaz). Kurulum başlatılamazsa (dosya
+#: silinmiş, engellenmiş) eski program '--update-failed' ile yeniden açılır.
+_INSTALLER_SCRIPT = (
+    "$ErrorActionPreference = 'Stop'; "
+    "if ($env:CTB_WAIT_PIDS) { Wait-Process -Id ($env:CTB_WAIT_PIDS -split ',') -Timeout 120 "
+    "-ErrorAction SilentlyContinue }; "
+    "try { "
+    "if (-not (Test-Path -LiteralPath $env:CTB_SETUP -PathType Leaf)) { throw 'setup missing' }; "
+    "Start-Process -FilePath $env:CTB_SETUP -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', "
+    "'/NORESTART', '/CLOSEAPPLICATIONS', '/RELAUNCH=1', ('\"/OLDEXE=' + $env:CTB_OLDEXE + '\"')) "
+    "} catch { "
+    "if ($env:CTB_OLDEXE -and (Test-Path -LiteralPath $env:CTB_OLDEXE -PathType Leaf)) { "
+    "Start-Process -FilePath $env:CTB_OLDEXE -ArgumentList '--update-failed' } }"
+)
+
+
+def installer_command(setup, wait_pids, old_exe):
+    """Kurulumu başlatan ayrık komut ve ortamı: (komut, betik, ek_ortam). Kurulum, bu
+    uygulamanın süreçleri (Python süreci ve PyInstaller başlatıcısı) TAMAMEN kapandıktan sonra
+    çalışır; yoksa kurulum açık exe'yi kapatamayıp iptal olur (v1.34.0'da görüldü). Bekleme
+    120 sn ile sınırlıdır. OLDEXE: kurulum iptal olursa eski program yeniden açılır (bkz. .iss)."""
+    pids = ",".join(str(int(p)) for p in wait_pids if p)
+    env = {"CTB_SETUP": str(setup), "CTB_OLDEXE": str(old_exe), "CTB_WAIT_PIDS": pids}
+    enc = base64.b64encode(_INSTALLER_SCRIPT.encode("utf-16-le")).decode("ascii")
+    cmd = [_powershell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+           "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc]
+    return cmd, _INSTALLER_SCRIPT, env
+
+
+def _proc_path(pid):
+    """Sürecin exe yolu (Windows); bulunamazsa None."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pid))    # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buf))
+            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return None
+    return None
+
+
+def _own_pids():
+    """Beklenecek süreçler: bu süreç ve (tek dosyalık exe'de) onu başlatan PyInstaller
+    başlatıcısı — yalnız ebeveyn AYNI exe ise (Gezgin gibi bir ebeveyn beklenmez)."""
+    pids = [os.getpid()]
+    if getattr(sys, "frozen", False):
+        try:
+            ppid = os.getppid()
+            pp = _proc_path(ppid)
+            if pp and os.path.normcase(os.path.abspath(pp)) == os.path.normcase(
+                    os.path.abspath(sys.executable)):
+                pids.append(ppid)
+        except (AttributeError, OSError):
+            pass
+    return pids
+
+
+def apply_installer(setup, spawn=_spawn, wait_pids=None, old_exe=None):
+    """Kurulu sürüm: bu uygulama kapandıktan sonra kurulum sessiz kipte başlar, eskisinin
+    üzerine kurar ve (RELAUNCH=1) programı yeniden açar; iptal olursa eskisini açar."""
+    if not Path(setup).is_file():
+        raise UpdateError("indirilen kurulum dosyası bulunamadı (virüs programı silmiş olabilir)")
+    cmd, _script, env = installer_command(setup, _own_pids() if wait_pids is None else wait_pids,
+                                          old_exe or sys.executable)
+    spawn(cmd, cwd=str(Path(setup).parent), env_extra=env)
 
 
 def cleanup_after_update(exe=None, tmp=None):

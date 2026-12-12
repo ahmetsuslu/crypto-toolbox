@@ -202,6 +202,9 @@ korudu" diyebilir: **Ek bilgi → Yine de çalıştır**.
   (`python app.py`) çalışırken otomatik güncelleme yoktur, sürüm sayfası açılır.
   `CRYPTO_TOOLBOX_NO_UPDATE=1` denetimi tamamen kapatır.
 - Güncelleyici v1.34.0 ile geldi: daha eski sürümler bir kez elle güncellenmelidir.
+- **v1.34.1:** kurulum, programın kendi süreçleri tamamen kapandıktan sonra başlar (açık kalan
+  bir süreç kurulumu iptal ettirmesin); kurulum yine de iptal olursa eski program yeniden açılır
+  ve "Güncelleme kurulamadı" bildirir.
 
 ### Kendiniz derlemek
 

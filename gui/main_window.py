@@ -2474,6 +2474,13 @@ class MainWindow(QMainWindow):
         prog.setValue(0)
         dl.start()
 
+    def report_update_failed(self):
+        """Kurulum iptal olup eski program '--update-failed' ile açıldığında gösterilir."""
+        QMessageBox.warning(self, "Güncelleme",
+                            "Güncelleme kurulamadı; program önceki sürümüyle yeniden açıldı "
+                            f"(v{APP_VERSION}).\n\nTekrar denemek için Yardım → Güncellemeleri "
+                            f"denetle, ya da sürümü elle indirin:\n{RELEASES_URL}")
+
     def _install_update(self, path, kind, latest):
         try:
             if kind == "installed":

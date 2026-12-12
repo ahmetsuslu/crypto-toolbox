@@ -113,6 +113,10 @@ def main():
     if not icon.isNull():
         win.setWindowIcon(icon)
     win.show()
+    if "--update-failed" in sys.argv[1:]:
+        # otomatik güncellemenin kurulumu iptal oldu; kurulum eski programı yeniden açtı
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(300, win.report_update_failed)
     sys.exit(app.exec())
 
 
