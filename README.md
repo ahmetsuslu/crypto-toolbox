@@ -129,6 +129,10 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   dışı payı yüksek) ayırır. Magic böyle bir bloğu görünce çıkarır, yaygın EBCDIC kod
   sayfalarından YALNIZ harf veren olanı seçer, harfleri aday yapar ve anahtar havuzuyla
   (Beaufort, Vigenère…) bir kez daha dener.
+- **v1.36.1:** Straddling checkerboard'ın boş sütunları bilinmediği için Magic ve Tam Brute-Force
+  artık 0–9 arasındaki **bütün sıralı ikilileri** (90; ör. 1-4 ile 4-1 ayrı tablodur) dener;
+  eskiden yalnız 2-6, 0-9, 3-7 deneniyordu. Magic'in anahtarlı katmanına Straddling checkerboard
+  eklendi (yalnız rakam girdide çalışır).
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

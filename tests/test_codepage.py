@@ -150,5 +150,31 @@ class CodepageReviewRegressionTest(unittest.TestCase):
             op.run(decode_lossless(b"\xc1\xc2"), {"src": "ASCII", "dst": "UTF-8"})
 
 
+class StraddlingBlankColumnsTest(unittest.TestCase):
+    """v1.36.1: boş sütunlar bilinmez — 0–9 arasındaki bütün sıralı ikililer denenir (Magic + Brute)."""
+
+    KEY = "QWERTYUIOP.ASDFGHJKL/ZXCVBNM"
+    MSG = "MEETMEATTHEOLDLIGHTHOUSEBEFOREMIDNIGHTANDBRINGTHEMAPWITHYOU"
+
+    def cipher(self, b1, b2):
+        op = REG.get("Straddling checkerboard")
+        return op.run(self.MSG, {"direction": "Encode", "key": self.KEY, "blank1": b1, "blank2": b2})
+
+    def test_every_ordered_pair_is_tried(self):
+        self.assertEqual(len(A._SCB_BLANK_PAIRS), 90)
+        self.assertEqual(A._SCB_BLANK_PAIRS[:3], ((2, 6), (0, 9), (3, 7)))
+
+    def test_magic_and_brute_find_uncommon_blanks(self):
+        for b1, b2 in ((1, 4), (8, 5)):
+            ct = self.cipher(b1, b2)
+            st = A.AutoAnalyzeOp().rich(ct, {"depth": 1, "time_budget": None,
+                                             "_pinned_keys": [(self.KEY, "k")]})
+            top = st["ranked"][0][1][-1]
+            self.assertEqual(top[2], self.MSG, (b1, b2))
+            self.assertIn(f"boş={b1}{b2}", top[1])
+            res = A.unified_brute(ct, [self.KEY], depth=1)
+            self.assertIn(self.MSG, [s[-1][2] for _sc, s in res["ranked"]][:3], (b1, b2))
+
+
 if __name__ == "__main__":
     unittest.main()

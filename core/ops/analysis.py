@@ -1994,7 +1994,8 @@ def _divisors(n):
 
 #: Otomatik analizin (Magic) hafif anahtarlı katmanında denenen aileler (bkz. _keyed_candidates).
 #: Tam Brute-Force bunun yerine GUI onay kutularındaki tüm aileleri (families=None) dener.
-MAGIC_KEYED_FAMILIES = frozenset({"classical_light", "xor", "aes", "openssl"})
+#: v1.36.1: Straddling checkerboard da (yalnız rakam girdide çalışır; 90 boş sütun ikilisi ucuzdur)
+MAGIC_KEYED_FAMILIES = frozenset({"classical_light", "straddling", "xor", "aes", "openssl"})
 
 
 class _KeyedCtx:
@@ -2032,6 +2033,12 @@ class _KeyedCtx:
             d = self._digs[key] = {"md5": hashlib.md5(kb).hexdigest(),
                                    "sha256": hashlib.sha256(kb).hexdigest()}
         return d
+
+
+#: Straddling checkerboard'ın denenen boş sütun ikilileri: yaygın üçü önce, sonra kalan 87'si
+_SCB_COMMON = ((2, 6), (0, 9), (3, 7))
+_SCB_BLANK_PAIRS = _SCB_COMMON + tuple((a, b) for a in range(10) for b in range(10)
+                                       if a != b and (a, b) not in _SCB_COMMON)
 
 
 def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin=False):
@@ -2098,10 +2105,11 @@ def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin
                 out.append(("Basit yerine koyma", f"anahtar={ks}", ctx.sub.run(text, kw), (ctx.sub, kw, True, raw)))
             except Exception:
                 pass
-    # Straddling checkerboard — rakam girdide, anahtarla (birkaç boş-sütun)
+    # Straddling checkerboard — rakam girdide, anahtarla; boş sütunlar bilinmez: 0–9 arasındaki
+    # BÜTÜN sıralı ikililer (90; (1,4) ile (4,1) farklı tablodur), yaygın olanlar önce
     ndig = sum(c.isdigit() for c in text)
     if on("straddling") and ndig >= 4 and all(c.isdigit() or c.isspace() for c in text):
-        for b1, b2 in ((2, 6), (0, 9), (3, 7)):
+        for b1, b2 in _SCB_BLANK_PAIRS:
             kw = {"direction": "Decode", "key": key, "blank1": b1, "blank2": b2}
             try:
                 r = ctx.scb.run(text, kw)
