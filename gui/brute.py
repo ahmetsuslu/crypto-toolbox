@@ -19,7 +19,7 @@ from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
-    QProgressBar, QTabWidget, QToolButton, QWidget,
+    QProgressBar, QSpinBox, QTabWidget, QToolButton, QWidget,
 )
 
 from .candidates import CandidateTable, cell_text
@@ -46,6 +46,9 @@ atexit.register(_wait_workers)
 
 #: Aile seçiminin saklandığı QSettings anahtarı (JSON: {"encoding": true, …})
 FAMILIES_KEY = "brute/families"
+#: Brute seçenekleri (v1.36.3): {"combos": anahtarları birleştir, "depth": zincir derinliği 1–9}
+OPTIONS_KEY = "brute/options"
+DEPTH_MIN, DEPTH_MAX = 1, 9
 
 #: Sekmeler
 TAB_RESULTS, TAB_LOG = 0, 1
@@ -100,16 +103,43 @@ def save_families(enabled: dict):
         pass
 
 
+def load_options() -> dict:
+    """Kayıtlı Brute seçenekleri; kayıt yoksa ya da bozuksa boş sözlük."""
+    try:
+        data = json.loads(str(settings().value(OPTIONS_KEY, "") or "") or "{}")
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    if isinstance(data.get("combos"), bool):
+        out["combos"] = data["combos"]
+    d = data.get("depth")
+    if isinstance(d, int) and not isinstance(d, bool) and DEPTH_MIN <= d <= DEPTH_MAX:
+        out["depth"] = d
+    return out
+
+
+def save_options(opts: dict):
+    try:
+        s = settings()
+        s.setValue(OPTIONS_KEY, json.dumps(opts))
+        s.sync()
+    except Exception:
+        pass
+
+
 class BruteWorker(QThread):
     log = Signal(str)             # canlı döküm satırı
     done = Signal(dict)
 
-    def __init__(self, text, keys, depth=4, enabled=None, parent=None):
+    def __init__(self, text, keys, depth=4, enabled=None, parent=None, combos=None):
         super().__init__(parent)
         self.text = text
         self.keys = keys
         self.depth = depth
         self.enabled = enabled
+        self.combos = combos
         self._detached = False    # sahibi pencere bıraktı (sinyaller kesildi)
         self.finished.connect(self._release)
 
@@ -122,7 +152,7 @@ class BruteWorker(QThread):
             res = unified_brute(self.text, self.keys, depth=self.depth,
                                 emit=self.log.emit,
                                 should_stop=self.isInterruptionRequested,
-                                enabled=self.enabled)
+                                enabled=self.enabled, combos=self.combos)
         except Exception as ex:
             self.log.emit(f"(hata: {ex})")
             res = {"profile": [], "ranked": [], "brute": [], "sweep": [],
@@ -198,6 +228,27 @@ class BruteForceDialog(ToolWindow):
             cb.toggled.connect(self._families_changed)
             self._fam_checks[fkey] = cb
             sg.addWidget(cb, i // 2, i % 2)
+        # ---- seçenekler (v1.36.3): anahtar birleştirme + zincir derinliği (kalıcı)
+        opts = load_options()
+        orow = QHBoxLayout()
+        self.combos_check = QCheckBox("Anahtarları birleştir (ard arda ekle)")
+        self.combos_check.setToolTip(
+            "Açıkken anahtar adaylarının (Pano + liste) her sıralı birleşimi de anahtar olarak "
+            "denenir: 'jacque' + 'fresco' → 'jacquefresco', 'frescojacque', … Çok anahtarda "
+            "arama belirgin uzar; kapalıyken yalnız tek tek anahtarlar denenir.")
+        self.combos_check.setChecked(opts.get("combos", True))
+        orow.addWidget(self.combos_check)
+        orow.addSpacing(24)
+        orow.addWidget(QLabel("Zincir derinliği:"))
+        self.depth_spin = QSpinBox()
+        self.depth_spin.setRange(DEPTH_MIN, DEPTH_MAX)
+        self.depth_spin.setValue(opts.get("depth", max(DEPTH_MIN, min(DEPTH_MAX, int(depth or 4)))))
+        self.depth_spin.setToolTip("Arka arkaya en çok kaç adım denensin (1–9). Her tur, önceki "
+                                   "turun bütün çıktılarını yeniden dener: derinlik arttıkça "
+                                   "süre hızla uzar.")
+        orow.addWidget(self.depth_spin)
+        orow.addStretch(1)
+        sg.addLayout(orow, (len(BRUTE_FAMILIES) + 1) // 2, 0, 1, 2)
         v.addWidget(self.fam_box)
 
         mono = QFont("Consolas")
@@ -308,6 +359,8 @@ class BruteForceDialog(ToolWindow):
     def _set_families_enabled(self, on):
         for cb in self._fam_checks.values():
             cb.setEnabled(on)
+        self.combos_check.setEnabled(on)
+        self.depth_spin.setEnabled(on)
         # anahtar listesi de yalnız başlangıçta okunur: arama sürerken düzenlenemez
         self.keys_view.setReadOnly(not on)
 
@@ -392,7 +445,10 @@ class BruteForceDialog(ToolWindow):
         self.status.setText("Çalışıyor — canlı döküm akıyor…")
         self.status.setToolTip("")
         self._keys = self.edited_keys()      # düzenlenmiş liste (her satır bir anahtar)
-        self.worker = BruteWorker(self._text, self._keys, self._depth, enabled)
+        self._depth = self.depth_spin.value()
+        combos = self.combos_check.isChecked()
+        save_options({"combos": combos, "depth": self._depth})
+        self.worker = BruteWorker(self._text, self._keys, self._depth, enabled, combos=combos)
         _LIVE.add(self.worker)
         self.worker.log.connect(self._logq.append)
         self.worker.done.connect(self._on_done)

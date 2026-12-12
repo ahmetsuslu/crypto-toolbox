@@ -136,6 +136,9 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 - **v1.36.2:** Tam Brute-Force penceresindeki **Anahtar adayları** listesi düzenlenebilir: her satır
   bir anahtar; anahtar ekleyip silip **▶ Başlat / Yeniden çalıştır**'a basınca arama bu listeyle
   yapılır (Pano'yu ve genel anahtarı değiştirmez). Arama sürerken liste kilitlidir.
+- **v1.36.3:** Tam Brute-Force penceresinin **Algoritmalar** bölümüne iki ayar: **Anahtarları
+  birleştir (ard arda ekle)** — Pano ve anahtar listesindeki anahtarların sıralı birleşimlerini
+  denemeyi açar/kapatır — ve **Zincir derinliği** (1–9). İkisi de kalıcıdır ve Başlat'ta okunur.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

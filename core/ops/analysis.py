@@ -2237,7 +2237,7 @@ def _salted_format(text):
 
 
 def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
-                  emit=None, should_stop=None, enabled=None, specs=None):
+                  emit=None, should_stop=None, enabled=None, specs=None, combos=None):
     """Gerçek genişlik-önce brute-force.
 
     Her turda girdinin TÜM algoritmalardan (kodlama çözücüleri + her anahtarla
@@ -2394,8 +2394,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     key_pool = list(dict.fromkeys(k for k in base_keys if k.strip()))
     n_single = len(key_pool)
     combo_trunc = False
-    if KEY_COMBOS and len(key_pool) >= 2:
-        # ipucu birleştirme: başlangıç anahtarlarının sıralı altkümeleri (bkz. KEY_COMBOS)
+    if (KEY_COMBOS if combos is None else bool(combos)) and len(key_pool) >= 2:
+        # ipucu birleştirme: başlangıç anahtarlarının sıralı altkümeleri (bkz. KEY_COMBOS;
+        # combos=False/True pencere ayarıyla açıp kapatır)
         singles = [(k, "", "") for k in key_pool]
         combos, combo_trunc = _key_combos(singles, KEY_COMBO_MAX_BRUTE)
         key_pool += [kc for kc, _s, _l in combos]

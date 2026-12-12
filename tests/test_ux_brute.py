@@ -22,6 +22,7 @@ def _clear_settings():
     s = _settings()
     s.remove("dlg")
     s.remove("brute/families")
+    s.remove("brute/options")
     s.sync()
 
 
@@ -737,12 +738,13 @@ class BruteWindowTest(unittest.TestCase):
         dlg.keys_view.setPlainText("LEMON\n\n   \nHARBOR KEY\nsatır⏎iki\n")
         self.assertEqual(dlg.edited_keys(), ["LEMON", "HARBOR KEY", "satır\niki"])
         self.assertEqual(dlg.keys_toggle.text(), "Anahtar adayları (3)")
-        captured = []
+        captured, opts = [], []
         import gui.brute as B
 
         class FakeWorker:
-            def __init__(self, text, keys, depth, enabled):
+            def __init__(self, text, keys, depth, enabled, combos=None):
                 captured.append(list(keys))
+                opts.append((depth, combos))
                 self.log = self.done = _Sig()
 
             def start(self):
@@ -768,6 +770,50 @@ class BruteWindowTest(unittest.TestCase):
         dlg._set_families_enabled(True)
         self.assertFalse(dlg.keys_view.isReadOnly())
         dlg.worker = None
+
+    def test_combos_toggle_and_depth_are_used_and_saved(self):
+        # v1.36.3: "Anahtarları birleştir" ve zincir derinliği (1–9) Başlat'ta okunur, kalıcıdır
+        import gui.brute as B
+        dlg = self._dialog()
+        self.assertEqual((dlg.depth_spin.minimum(), dlg.depth_spin.maximum()), (1, 9))
+        dlg.combos_check.setChecked(False)
+        dlg.depth_spin.setValue(7)
+        got = []
+
+        class FakeWorker:
+            def __init__(self, text, keys, depth, enabled, combos=None):
+                got.append((depth, combos))
+                self.log = self.done = type("S", (), {"connect": lambda *a: None})()
+
+            def start(self):
+                pass
+
+            def requestInterruption(self):
+                pass
+
+            def wait(self, *_a):
+                return True
+
+            def isRunning(self):
+                return False
+
+        with mock.patch.object(B, "BruteWorker", FakeWorker), mock.patch.object(B, "_LIVE", set()):
+            dlg._start_run()
+        dlg.worker = None
+        self.assertEqual(got, [(7, False)])
+        self.assertFalse(dlg.depth_spin.isEnabled(), "arama sürerken kilitli")
+        self.assertEqual(B.load_options(), {"combos": False, "depth": 7})
+        again = self._dialog()
+        self.assertEqual((again.combos_check.isChecked(), again.depth_spin.value()), (False, 7))
+
+    def test_unified_brute_combos_switch(self):
+        from core.ops import analysis as A
+        lines = []
+        A.unified_brute("abc", ["ab", "cd"], depth=1, emit=lines.append, combos=False)
+        self.assertFalse(any("İpucu birleştirme" in ln for ln in lines))
+        lines = []
+        A.unified_brute("abc", ["ab", "cd"], depth=1, emit=lines.append, combos=True)
+        self.assertTrue(any("İpucu birleştirme" in ln for ln in lines))
 
     def test_without_autostart_waits_for_start(self):
         dlg = self._dialog()
