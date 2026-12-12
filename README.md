@@ -139,6 +139,9 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 - **v1.36.3:** Tam Brute-Force penceresinin **Algoritmalar** bölümüne iki ayar: **Anahtarları
   birleştir (ard arda ekle)** — Pano ve anahtar listesindeki anahtarların sıralı birleşimlerini
   denemeyi açar/kapatır — ve **Zincir derinliği** (1–9). İkisi de kalıcıdır ve Başlat'ta okunur.
+- **v1.36.4:** Pano'ya **arabellekten yapıştırma**: başka bir yerde kopyaladığınız metni Pano
+  odaktayken **Ctrl+V** ile ya da Pano'nun altındaki **Yapıştır** düğmesiyle yeni madde olarak
+  ekleyin (notu "Arabellek"). Not kutusunun içindeyken Ctrl+V nota yapıştırır.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

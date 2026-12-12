@@ -644,13 +644,15 @@ class TabStopsTest(_Base):
         _env.pump(10)
         seen = []
         self.assertIs(QApplication.focusWidget(), p.clear_btn)
-        for _ in range(8):
+        # v1.36.4: "Yapıştır" düğmesi de bir duraktır (notlar → Yapıştır → Panoyu boşalt)
+        cycle = [it.note for it in p.items] + [p.paste_btn, p.clear_btn]
+        n = len(cycle)
+        for _ in range(2 * n):
             QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab)
             self.assertIsNotNone(QApplication.focusWidget(), "odak kayboldu")
             seen.append(QApplication.focusWidget())
-        cycle = [it.note for it in p.items] + [p.clear_btn]
-        self.assertEqual(seen[:4], cycle)
-        self.assertEqual(seen[4:8], cycle)
+        self.assertEqual(seen[:n], cycle[:-2] + cycle[-2:])
+        self.assertEqual(seen[n:2 * n], cycle)
 
 
 if __name__ == "__main__":

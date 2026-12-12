@@ -18,7 +18,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QTimer, QRect, QRectF, QSize, QPoint, QEvent
 from PySide6.QtGui import (QFont, QFontMetricsF, QTextLayout, QTextOption, QResizeEvent, QPainter,
-                           QPen)
+                           QPen, QShortcut, QKeySequence)
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPushButton, QLabel,
     QScrollArea, QFrame, QMessageBox, QApplication, QToolButton, QCheckBox, QMenu, QLayout,
@@ -467,7 +467,8 @@ class PinboardPanel(QWidget):
         outer.setSpacing(4)
 
         # Yalnız pano boşken görünür
-        self.hint = QLabel("Seçili metni buraya sürükleyin\nya da Girdi/Çıktı şeritlerindeki «Pano'ya» düğmesini kullanın.")
+        self.hint = QLabel("Seçili metni buraya sürükleyin, kopyaladığınız metni Ctrl+V ile "
+                           "yapıştırın\nya da Girdi/Çıktı şeritlerindeki «Pano'ya» düğmesini kullanın.")
         self.hint.setWordWrap(True)
         outer.addWidget(self.hint)
 
@@ -487,6 +488,8 @@ class PinboardPanel(QWidget):
         self.scroll.setFocusPolicy(Qt.NoFocus)
         self.container = QWidget()
         self.container.setAcceptDrops(True)
+        # Boş alana tıklayınca odak panoya gelir (Ctrl+V ile yapıştırma çalışsın)
+        self.container.setFocusPolicy(Qt.ClickFocus)
         self.vbox = QVBoxLayout(self.container)
         self.vbox.setContentsMargins(2, 2, 2, 2)
         self.vbox.setSpacing(6)
@@ -495,10 +498,25 @@ class PinboardPanel(QWidget):
         self.scroll.setWidget(self.container)
         outer.addWidget(self.scroll, 1)
 
+        # Sistem arabelleğinden yapıştırma (v1.36.4): düğme + Ctrl+V. Kısayol yalnız panoda
+        # (çocukları dahil) odak varken çalışır; düzenlenebilir not kutusunda Ctrl+V kutunun
+        # kendi yapıştırmasıdır (Qt'de metin kutusu kısayolu önce alır).
+        brow = QHBoxLayout()
+        brow.setContentsMargins(0, 0, 0, 0)
+        self.paste_btn = QPushButton("Yapıştır")
+        self.paste_btn.setToolTip("Kopyaladığınız (arabellekteki) metni yeni madde olarak ekler "
+                                  "(Ctrl+V; pano odaktayken)")
+        self.paste_btn.clicked.connect(self.paste_clipboard)
+        brow.addWidget(self.paste_btn)
         self.clear_btn = QPushButton("Panoyu boşalt…")
         self.clear_btn.setToolTip("Tüm maddeleri ve notları siler (önce sorar; pano dosyası yedeklenir)")
         self.clear_btn.clicked.connect(self._confirm_clear)
-        outer.addWidget(self.clear_btn)
+        brow.addWidget(self.clear_btn, 1)
+        outer.addLayout(brow)
+        self.setFocusPolicy(Qt.ClickFocus)
+        self._paste_sc = QShortcut(QKeySequence.Paste, self)
+        self._paste_sc.setContext(Qt.WidgetWithChildrenShortcut)
+        self._paste_sc.activated.connect(self.paste_clipboard)
 
         self._apply_colors()
         theme.notifier().changed.connect(self._apply_colors)
@@ -529,6 +547,14 @@ class PinboardPanel(QWidget):
             self.add_item(txt.replace("\u2029", "\n"))   # Qt'nin paragraf ayırıcısı → satır sonu
             e.setDropAction(Qt.CopyAction)
             e.accept()
+
+    def paste_clipboard(self):
+        """Sistem arabelleğindeki metni yeni madde olarak ekler (boşsa bir şey yapmaz).
+        Aynı metin zaten varsa o kart vurgulanır (add_item kuralı). Eklenen/var olan kartı döndürür."""
+        txt = QApplication.clipboard().text()
+        if not txt or not txt.strip():
+            return None
+        return self.add_item(txt.replace("\u2029", "\n"), note="Arabellek")
 
     # -------------------------------------------------------------- madde yönetimi
     def find_item(self, text: str):

@@ -1010,6 +1010,47 @@ class PinboardTest(unittest.TestCase):
     def _texts(self, p):
         return [it.text for it in p.items]
 
+    def test_paste_from_clipboard(self):
+        # v1.36.4: arabellekteki metin Ctrl+V / "Yapıştır" ile yeni madde olur
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        p = self._panel()
+        cb = QApplication.clipboard()
+        cb.setText("kopyalanan metin")
+        btn = next(b for b in p.findChildren(QPushButton) if b.text() == "Yapıştır")
+        btn.click()
+        self.assertEqual(self._texts(p), ["kopyalanan metin"])
+        self.assertEqual(p.items[0].note.toPlainText(), "Arabellek")
+        btn.click()                                   # aynı metin ikinci kez eklenmez
+        self.assertEqual(self._texts(p), ["kopyalanan metin"])
+        cb.setText("   ")
+        self.assertIsNone(p.paste_clipboard())        # boş arabellek: bir şey olmaz
+        # Ctrl+V: panoda (çocukları dahil) odak varken çalışan kısayol (görünmeyen test
+        # penceresinde Qt kısayolu tetiklemediği için kısayolun kendisi sınanır)
+        from PySide6.QtGui import QKeySequence
+        self.assertEqual(p._paste_sc.key(), QKeySequence(QKeySequence.Paste))
+        self.assertEqual(p._paste_sc.context(), Qt.WidgetWithChildrenShortcut)
+        cb.setText("ikinci")
+        p._paste_sc.activated.emit()
+        self.assertEqual(self._texts(p), ["kopyalanan metin", "ikinci"])
+
+    def test_ctrl_v_in_note_pastes_into_the_note(self):
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        p = self._panel()
+        it = p.add_item("madde")
+        _env.show_hidden(p, 50)
+        QApplication.clipboard().setText("not metni")
+        note = it.note
+        note.setFocus()
+        _env.pump(20)
+        QTest.keyClick(note, Qt.Key_V, Qt.ControlModifier)
+        _env.pump(20)
+        self.assertEqual(self._texts(p), ["madde"], "not kutusunda Ctrl+V yeni madde açmaz")
+        self.assertIn("not metni", note.toPlainText())
+
     def _disk(self):
         return json.loads(self.store.read_text(encoding="utf-8"))
 
