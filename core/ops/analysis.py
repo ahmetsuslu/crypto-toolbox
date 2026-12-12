@@ -2085,6 +2085,10 @@ def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin
     return out
 
 
+#: Tam Brute-Force: anahtar havuzundaki bir anahtarın yankısı olan çıktı (anahtar metnin en az
+#: yarısını kaplıyor; bkz. _key_echo) İngilizce-benzeri aday sayılmaz, "diğer okunur"a gider.
+BRUTE_ECHO_FILTER = True
+
 #: 'Salted__' kabında EVP_BytesToKey(sha256) dışındaki yaygın türetmeler de denensin mi (md5 —
 #: CryptoJS / OpenSSL < 1.1.0 —, PBKDF2-SHA256-10000). Magic ve Tam Brute-Force ortak.
 OPENSSL_EXTRA_KDF = True
@@ -2229,6 +2233,10 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             mx = _mixed_meaning(text)
             if mx >= _EN_MIN:
                 en = max(en, mx)
+        if en >= _EN_MIN and BRUTE_ECHO_FILTER and any(_key_echo(text, k) for k in key_pool):
+            # Anahtar yankısı (ör. XOR∘XOR ile anahtarın kendi tekrarı 'keykeykey…'): okunur ama
+            # çözüm değil — adaylara değil "diğer okunur" listesine
+            en = 0.0
         if en < _EN_MIN:
             rd = pr if pr == 1.0 else _readable_ratio(text)
             if rd >= 0.95 and text not in other and not text.isspace():

@@ -262,5 +262,20 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertLess(st["stats"]["nodes"], 2000 + 200)
 
 
+class BruteEchoTest(unittest.TestCase):
+    """v1.31.2: Tam Brute-Force'ta anahtar yankısı (XOR∘XOR ile anahtarın kendi tekrarı) aday değil."""
+
+    def test_key_echo_is_not_a_candidate(self):
+        res = A.unified_brute(OPENSSL_PBKDF2, ["secondanswer"], depth=2)
+        self.assertFalse(any("secondanswersecondanswer" in s[-1][2] for _sc, s in res["ranked"]))
+
+    def test_real_keyed_result_still_ranks(self):
+        from core.ops.classical import VigenereOp
+        up = "".join(c for c in EN.upper() if c.isalpha())
+        ct = VigenereOp().run(up, {"direction": "Encode", "key": "LANTERN"})
+        res = A.unified_brute(ct, ["LANTERN"], depth=1)
+        self.assertIn(up, [s[-1][2] for _sc, s in res["ranked"]][:3])
+
+
 if __name__ == "__main__":
     unittest.main()

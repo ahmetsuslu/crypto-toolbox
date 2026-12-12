@@ -97,6 +97,8 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   - **v1.31.1:** iç içe katmanlarda anahtar rozeti zincirdeki bütün anahtarları sırasıyla
     gösterir (`ilk · anahtar alanı → ikinci · Pano: not`); OpenSSL dolgu hatası PBKDF2
     seçeneğini önerir.
+  - **v1.31.2:** Tam Brute-Force'ta anahtar havuzundaki bir anahtarın yankısı olan çıktı
+    (ör. iki XOR adımıyla anahtarın kendi tekrarı `keykeykey…`) artık aday sayılmaz.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"
