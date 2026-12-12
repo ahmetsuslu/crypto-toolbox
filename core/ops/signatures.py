@@ -504,13 +504,46 @@ def _blob_signatures(t):
     return out
 
 
+# Yalnız ASCII boşluk/satır sonu ayırır (Unicode \s, U+00A0/U+0085 gibi bayt çiftlerinin geçerli
+# UTF-8'ini de ayıraç sayıp bloğu bölerdi)
+_SYMBOL_RUN_RE = re.compile(r"[^A-Za-z0-9 \t\r\n]{40,}")
+
+
+def _symbol_blocks(t):
+    """İşaret / ham bayt bloğu (v1.36): harf, rakam ve boşluk İÇERMEYEN en az 40 karakterlik,
+    en az 6 farklı simgeli, %20'si ASCII dışı (ham bayt ya da Latin-1 işareti) olan bölüm. Çoğu
+    zaman harflerin başka bir kod sayfasına (EBCDIC…) yazılmış ya da simgeyle yerine konmuş halidir."""
+    out = []
+    for m in _SYMBOL_RUN_RE.finditer(t):
+        run = m.group(0)
+        if len(set(run)) < 6 or sum(1 for c in run if ord(c) > 127) < 0.2 * len(run):
+            continue
+        # Latin-1 / ham bayt dışında karakter (Kiril, CJK, emoji, kutu çizimi…) varsa gerçek
+        # yazı ya da süsleme: işaret bloğu sayılmaz
+        if sum(1 for c in run if ord(c) > 0xFF and not 0xF780 <= ord(c) <= 0xF7FF) > 0.05 * len(run):
+            continue
+        # Kod sayfası denemesi (7 dönüşüm) burada YAPILMAZ: find_embedded Magic/Brute'ta her ara
+        # çıktıda çağrılır. Hangi EBCDIC sayfasının harf verdiğini Magic'in blok aşaması
+        # (analysis._symbol_stage) bulur; araç önerisi en yaygın eşleme olan 1141'i açar.
+        tool = ("Kod sayfası dönüştür (EBCDIC…)",
+                {"src": "Windows-1252 (Batı)", "dst": "EBCDIC 1141 (Almanca, €)"})
+        implies = (f"{len(set(run))} farklı simge: harfler başka bir kod sayfasına (EBCDIC…) "
+                   "yazılmış ya da simgeyle yerine konmuş olabilir")
+        sig = _sig("symblock", "İşaret / ham bayt bloğu", "Metin", "encoding", implies, tool=tool,
+                   confidence="U")
+        sig["span"], sig["text"] = m.span(), run
+        out.append(sig)
+    return out
+
+
 # --------------------------------------------------------------------------- dış API
 def find_embedded(text):
     """Metindeki bilinen biçimde bloklar (konum sırasıyla; çakışmada türü daha önemli olan
     — şifreli > sıkıştırılmış > kodlanmış > sonuç > özet > zayıf —, eşitse önce başlayan kalır)."""
     if not text:
         return []
-    found = _text_signatures(text) + _jose(text) + _base58(text) + _blob_signatures(text)
+    found = (_text_signatures(text) + _jose(text) + _base58(text) + _blob_signatures(text)
+             + _symbol_blocks(text))
     prio = {"encrypted": 5, "compression": 4, "encoding": 3, "result": 2, "hash": 1, "weak": 0}
     found.sort(key=lambda s: (s["span"][0], -(s["span"][1] - s["span"][0])))
     out = []

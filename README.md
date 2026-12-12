@@ -9,7 +9,7 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- **99 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+- **100 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
   Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
@@ -121,6 +121,14 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   DejaVu Sans Mono'dan türetilmiş; lisansı `assets/ctb-raw-bytes-LICENSE.txt`; üretici
   `tools/make_raw_font.py`) — girdi, çıktı, tablolar ve Pano aynı biçimde gösterir; görünmez
   baytlar (0x80–0xA0, 0xAD) içinde hex değeri yazan küçük kutu olarak çizilir.
+- **v1.36.0 — kod sayfası (EBCDIC) ve işaret blokları:** yeni araç **Kod sayfası dönüştür
+  (EBCDIC…)**: baytları bir kod sayfasıyla (Windows-1252, Latin-1, …) okuyup başka biriyle
+  (EBCDIC 1141/273/037/1140/500/1026/875, IBM 437/850, …) yazar; EBCDIC 1141 (Almanca, €) dahil.
+  Harfleri Á/Â/Ç/… gibi işaretlere dönmüş bir blok böylece yeniden harf olur. **Blok çıkar**
+  artık metnin içindeki **işaret / ham bayt bloğunu** da (harf, rakam, boşluk içermeyen; ASCII
+  dışı payı yüksek) ayırır. Magic böyle bir bloğu görünce çıkarır, yaygın EBCDIC kod
+  sayfalarından YALNIZ harf veren olanı seçer, harfleri aday yapar ve anahtar havuzuyla
+  (Beaufort, Vigenère…) bir kez daha dener.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

@@ -603,7 +603,8 @@ def _cheap_ops():
                                Base62Op)
         from .bitwise import ReverseOp
         from .signatures import ExtractBlockOp
-        _CHEAP_OPS = {"blk": ExtractBlockOp(), "url": URLOp(), "html": HTMLEntityOp(), "qp": QuotedPrintableOp(),
+        from .codepage import TranscodeOp
+        _CHEAP_OPS = {"blk": ExtractBlockOp(), "tc": TranscodeOp(), "url": URLOp(), "html": HTMLEntityOp(), "qp": QuotedPrintableOp(),
                       "zip": DecompressOp(), "b36": Base36Op(), "b62": Base62Op(),
                       "rev": ReverseOp()}
     return _CHEAP_OPS
@@ -1569,6 +1570,67 @@ class AutoAnalyzeOp(Operation):
             profile.append(f"Uç adımlar: en iyi {int(p.get('leaf_k', 2))} varyant · "
                            f"{leaf_done} düğüm")
         key_pairs = [0, 0]      # [denenen, planlanan] anahtar × düğüm
+
+        def _sym_budget():
+            if should_stop and should_stop():
+                return False
+            return time_budget is None or (time.monotonic() - t0) <= time_budget * 1.5
+
+        def _symbol_stage(r, ksteps, nodes):
+            """İşaret/ham bayt bloğu (v1.36): harfleri başka bir kod sayfasına (EBCDIC) yazılmış
+            gibi görünen blok çıkarılır, Windows-1252 → EBCDIC dönüşümüyle YALNIZ harf veren kod
+            sayfası bulunur; harfler aday olur ve anahtar havuzuyla (Beaufort, Vigenère…) bir kez
+            daha denenir. Metnin tamamı blok ise çıkarma adımı yoktur."""
+            if not MAGIC_SIGNATURES or not r:
+                return nodes
+            from .signatures import _SYMBOL_RUN_RE
+            if not _SYMBOL_RUN_RE.search(r):        # ucuz ön eleme: blok yoksa imza taraması yok
+                return nodes
+            from .signatures import next_stage_blocks, detect as _det
+            from .codepage import ebcdic_letters, CODEPAGES
+            blk_op, tc_op = _cheap_ops()["blk"], _cheap_ops()["tc"]
+            names = {v: k for k, v in CODEPAGES.items()}
+            rs = r.strip()
+            whole = [sg for sg in _det(r) if sg["id"] == "symblock" and sg["text"].strip() == rs]
+            items = ([(0, whole[0])] if whole else
+                     [(bi, sg) for bi, sg in enumerate(next_stage_blocks(r), 1) if sg["id"] == "symblock"])
+            for bi, sig in items:
+                # metnin tamamıysa dönüşüm metnin KENDİSİNE uygulanır (reçete aynı girdiyle
+                # yeniden oynatılınca aynı sonucu versin); yoksa Blok çıkar'ın verdiği blok
+                btxt = r if not bi else sig["text"].strip()
+                found = ebcdic_letters(btxt)
+                if not found:
+                    continue
+                cp, letters = found
+                steps1 = list(ksteps)
+                if bi:
+                    steps1.append(_make_step(blk_op.name, f"blok={bi}, biçim={sig['name']}", btxt,
+                                             (blk_op, {"index": bi}, True) if specs else None, r,
+                                             spec_cache))
+                tkw = {"src": "Windows-1252 (Batı)", "dst": names.get(cp, cp)}
+                steps1.append(_make_step(tc_op.name, f"Windows-1252 → {tkw['dst']}", letters,
+                                         (tc_op, tkw, True) if specs else None, btxt, spec_cache))
+                record(steps1, letters)
+                nodes += 2
+                lforms = _byte_forms(letters)
+                for key2, ksrc2, klab2 in [q for q in pool if q[1] != "combo"]:
+                    if not _sym_budget() or nodes >= max_nodes:
+                        return nodes
+                    for nm2, params2, r3, spec2 in _keyed_candidates(
+                            letters, key2, _KeyedCtx(), MAGIC_KEYED_FAMILIES, lforms, poll_stop,
+                            origin=True):
+                        nodes += 1
+                        if not r3 or r3 == letters or r3 in seen or _key_echo(r3, key2):
+                            continue
+                        if spec2 is not None:
+                            spec2 = (spec2[0], spec2[1], spec2[2],
+                                     dict(spec2[3] or {}, key_source=ksrc2, key_label=klab2))
+                        if not specs:
+                            spec2 = None
+                        record(steps1 + [_make_step(nm2, params2, r3, spec2, letters, spec_cache)], r3)
+            return nodes
+
+        nodes = _symbol_stage(s, [], nodes)
         if pool:
             # Kök + anlam puanı en yüksek top_n genişletilmiş düğüm (eşitlikte az adımlı).
             # Kaydırma çıktıları aday değildir: kaydırma + anahtarlı harf şifresi, başka anahtarlı
@@ -1608,6 +1670,7 @@ class AutoAnalyzeOp(Operation):
                 'anahtarlı → Blok çıkar → anahtarlı' ile sınırlıdır (daha derini Tam Brute-Force)."""
                 from .signatures import next_stage_blocks, ExtractBlockOp
                 blk_op = _cheap_ops()["blk"]
+                nodes = _symbol_stage(r, ksteps, nodes)
                 for bi, sig in enumerate(next_stage_blocks(r), 1):
                     if sig["kind"] != "encrypted":
                         continue
