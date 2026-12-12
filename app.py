@@ -105,6 +105,11 @@ def main():
         pass
     app = QApplication(sys.argv)
     app.setApplicationName("Crypto Toolbox")
+    try:    # ham bayt karakterlerini (core.rawbytes) her pencerede okunur çizen yazı tipi yedeği
+        from gui.rawfont import install as _install_raw_font
+        _install_raw_font(app)
+    except Exception:
+        pass
     sys.excepthook = _excepthook
     icon = QIcon(_icon_path())
     if not icon.isNull():

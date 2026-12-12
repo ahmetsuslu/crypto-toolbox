@@ -941,10 +941,9 @@ class XorBruteTest(unittest.TestCase):
         lines = []
         for k in range(256):
             res = bytes(c ^ k for c in b)
-            try:
-                txt = res.decode("utf-8")
-            except UnicodeDecodeError:
-                txt = res.decode("latin-1")
+            # v1.35: UTF-8 olmayan baytlar kayıpsız ham karakter (eskiden Latin-1 harfi)
+            from core.rawbytes import decode_lossless
+            txt = decode_lossless(res)
             if printable and not all(32 <= ord(c) < 127 or c in "\r\n\t" for c in txt):
                 continue
             lines.append(f"{k:3d} (0x{k:02x}): {txt}")

@@ -9,6 +9,8 @@ from __future__ import annotations
 import base64
 import re
 
+from .rawbytes import decode_lossless, encode_lossless
+
 # GUI'de açılır listelerde kullanılacak standart format adları
 BYTE_INPUT_FORMATS = ["UTF-8", "Latin-1", "Hex", "Base64", "Ondalık (boşluklu)"]
 BYTE_OUTPUT_FORMATS = ["UTF-8", "Latin-1", "Hex", "Base64", "Ondalık (boşluklu)"]
@@ -75,10 +77,10 @@ def to_bytes(data: str, fmt: str) -> bytes:
     """Metni verilen formata göre bayt dizisine çevirir."""
     fmt = (fmt or "UTF-8").strip()
     if fmt == "UTF-8":
-        return data.encode("utf-8")
+        return encode_lossless(data)       # ham bayt karakterleri özgün baytlarına (bkz. rawbytes)
     if fmt == "Latin-1":
         try:
-            return data.encode("latin-1")
+            return encode_lossless(data, "latin-1")
         except UnicodeEncodeError as e:
             raise ValueError(f"Latin-1 ile kodlanamayan karakter {data[e.start]!r} (konum {e.start}): "
                              "bu karakter Latin-1'de yok; giriş formatı olarak UTF-8 seçin") from None
@@ -116,7 +118,7 @@ def from_bytes(b: bytes, fmt: str) -> str:
     """Bayt dizisini verilen formata göre metne çevirir."""
     fmt = (fmt or "UTF-8").strip()
     if fmt == "UTF-8":
-        return b.decode("utf-8", errors="replace")
+        return decode_lossless(b)          # geçersiz baytlar kayıpsız ham karakter (bkz. rawbytes)
     if fmt == "Latin-1":
         return b.decode("latin-1")
     if fmt == "Hex":

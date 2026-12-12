@@ -13,6 +13,7 @@ from core.ops.analysis import (AutoAnalyzeOp, CaesarBruteOp, EntropyOp, Frequenc
                                unified_brute, _english_score, _best_caesar, _dec_atbash,
                                _dec_caesar, _ENG)
 from core.ops.classical import BeaufortOp, BifidOp
+from core.rawbytes import junk_count
 from core.ops.modern import OpenSSLAESOp, _HAVE as _HAVE_CRYPTO
 from core.ops.transform import SpiralOp
 
@@ -252,7 +253,7 @@ class MagicTest(unittest.TestCase):
                 for sc, steps in st["ranked"]:
                     text = steps[-1][2]
                     self.assertGreaterEqual(len(text.strip()), 3, f"çok kısa çöp aday: {text!r}")
-                    if "\ufffd" in text and _english_score(text) < 0.3:
+                    if junk_count(text) and _english_score(text) < 0.3:
                         self.assertGreaterEqual(A._printable_ratio(text), 0.8,
                                                 f"bozuk (U+FFFD) çöp aday: {text!r}")
         st = magic("SGVsbG8gV29ybGQ=")
@@ -262,9 +263,12 @@ class MagicTest(unittest.TestCase):
     # çıktılar" (other) bölümüne gider; bu testler adayın KORUNDUĞUNU sınar (ranked + other).
     def test_mostly_readable_legacy_text_is_kept(self):
         # cp1254 kodlu Türkçe: UTF-8 çözümünde birkaç U+FFFD çıkar ama metin okunur → aday kalmalı
+        # v1.35: çözülemeyen baytlar U+FFFD değil, kayıpsız ham bayt karakteri olur
+        from core.rawbytes import decode_lossless, encode_lossless, raw_count
         raw = "Bugün hava çok güzel, yarın da öyle olacak".encode("cp1254")
-        expect = raw.decode("utf-8", "replace")
-        self.assertIn("\ufffd", expect)
+        expect = decode_lossless(raw)
+        self.assertEqual(raw_count(expect), 5)
+        self.assertEqual(encode_lossless(expect), raw)
         self.assertIn(expect, kept(magic(base64.b64encode(raw).decode("ascii"))))
 
     def test_short_legit_decode_of_short_input_is_kept(self):

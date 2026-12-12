@@ -32,6 +32,7 @@ LIGHT = {
     "muted": "#666666",    # ikincil / soluk metin
     "note": "#00695c",     # analiz notu
     "accent": "#0b5cad",   # birincil eylem vurgusu
+    "raw": "#ad1457",      # ham bayt (çözülemeyen bayt; Latin-1 harfiyle gösterilir)
 }
 DARK = {
     "ok": "#5fd38d",
@@ -43,6 +44,7 @@ DARK = {
     "muted": "#b4b4b4",
     "note": "#5fd0c0",
     "accent": "#6cb6ff",
+    "raw": "#ff8ac0",
 }
 
 #: Zemin rolleri (üzerine tema metni ya da eşlenen ön plan rolü yazılır)

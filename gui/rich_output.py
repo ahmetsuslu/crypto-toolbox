@@ -28,7 +28,10 @@ from PySide6.QtWidgets import QTextEdit, QToolTip, QApplication, QMenu
 from PySide6.QtGui import QTextCharFormat, QFont, QTextCursor, QTextFormat, QKeySequence
 from PySide6.QtCore import QEvent, Signal, Qt, QPointF
 
+from core import rawbytes as R
+
 from . import theme
+from .rawfont import RawHighlighter
 
 # Brute-force görünümünde bir başlık altında ÇİZİLEN aday sayısının üst sınırı. Aday
 # metni asla kırpılmaz; yalnız gösterilen aday SAYISI sınırlanır ve başlıkta belirtilir.
@@ -110,6 +113,9 @@ class RichOutput(QTextEdit):
         self._in_block = False   # zengin çizim sürüyor (tek düzenleme bloğu)
         self._plain = None  # düz metin üretimi sürerken parça listesi (_w belgeye yazmaz)
         theme.notifier().changed.connect(self._on_theme)
+        # ham baytlar (bkz. core.rawbytes) yazı tipi yedeğiyle okunur çizilir; burada yalnız boyanır
+        self._raw_hl = RawHighlighter(self.document())
+        self._src_text = None
 
     def _on_theme(self):
         """Renk düzeni değişti: son zengin görünüm etkin temanın renkleriyle yeniden çizilir
@@ -132,6 +138,7 @@ class RichOutput(QTextEdit):
     def setPlainText(self, text):
         self._end_block()
         self._reset()
+        self._src_text = text    # hex eylemleri için özgün metin (Qt CR/CRLF'yi LF yapar)
         # Magic/brute görünümünden kalan altı-çizili/renkli "cari format"ı temizle,
         # yoksa düz çıktı da altı çizili ve bağlantı gibi görünür.
         self.setCurrentCharFormat(QTextCharFormat())
@@ -188,7 +195,7 @@ class RichOutput(QTextEdit):
     def event(self, e):
         if e.type() == QEvent.ToolTip:
             idx = self._index_at(self.viewport().mapFromGlobal(e.globalPos()))
-            tip = self._find(self._tips, idx)
+            tip = self._raw_tip(idx) or self._find(self._tips, idx)
             if tip:
                 QToolTip.showText(e.globalPos(), tip, self)
             else:
@@ -346,8 +353,9 @@ class RichOutput(QTextEdit):
     def contextMenuEvent(self, e):
         menu = self._menu_at(e.pos())
         if menu is None:
-            super().contextMenuEvent(e)     # düz metin: Qt'nin standart menüsü
-            return
+            # düz metin: Qt'nin standart menüsü + hex eylemleri (seçili ya da tüm metin)
+            menu = self.createStandardContextMenu(e.pos())
+            self._add_hex_actions(menu, None)
         self._exec_menu(menu, e.globalPos())
         menu.deleteLater()
 
@@ -385,6 +393,7 @@ class RichOutput(QTextEdit):
             menu.addAction("Reçete olarak aç", lambda: self.open_as_recipe.emit(steps, inp))
             menu.addAction("Akışı göster", lambda: self.flow_requested.emit(steps, inp))
             self._add_format_actions(menu, result)
+            self._add_hex_actions(menu, result)
             if self._magic is not None and self._brute is None:
                 menu.addSeparator()
                 menu.addAction("Bu adaydan Magic'e devam et",
@@ -437,7 +446,8 @@ class RichOutput(QTextEdit):
         menu.addAction("Tüm raporu kopyala", self._copy_report)
 
     def _copy_report(self):
-        QApplication.clipboard().setText(self._report_text().replace("\x00", "␀"))
+        # rapor insan içindir: ham baytlar Latin-1 harfiyle (başka uygulamada da okunur kalsın)
+        QApplication.clipboard().setText(R.to_display(self._report_text()).replace("\x00", "␀"))
 
     def _report_text(self) -> str:
         """Gösterilen raporun TAMAMI düz metin olarak: brute'ta tüm adaylar (brute_plain_text);
@@ -456,6 +466,33 @@ class RichOutput(QTextEdit):
             self._plain = None
         return "".join(parts)
 
+    # ------------------------------------------------------------- ham baytlar
+    def _raw_tip(self, idx):
+        """İmlecin altındaki karakter ham baytsa "ham bayt 0xCE (206)"."""
+        if idx is None or idx < 0:
+            return None
+        ch = self.document().characterAt(idx)
+        return f"ham bayt 0x{R.raw_byte(ch):02X} ({R.raw_byte(ch)})" if ch and R.is_raw(ch) else None
+
+    def _hex_source(self, result):
+        if result is not None:
+            return result
+        cur = self.textCursor()
+        if cur.hasSelection():
+            return cur.selection().toPlainText()
+        if self._src_text is not None and not self._is_rich():
+            return self._src_text
+        return self.toPlainText()
+
+    def _add_hex_actions(self, menu, result):
+        """"Hex olarak kopyala" / "Hex dökümü…": adayın sonucu (result) ya da seçili/tüm metin;
+        ham baytlar özgün değerleriyle."""
+        menu.addSeparator()
+        menu.addAction("Hex olarak kopyala", lambda: QApplication.clipboard().setText(
+            R.encode_lossless(self._hex_source(result)).hex()))
+        menu.addAction("Hex dökümü…", lambda: show_hexdump(
+            self, R.encode_lossless(self._hex_source(result))))
+
     # ------------------------------------------------------------- yardımcılar
     def _reset(self):
         """Gösterilen zengin görünümün durumunu bırakır (seçili aday HARİÇ; onu çağıran yönetir)."""
@@ -469,6 +506,7 @@ class RichOutput(QTextEdit):
         self._applies = []
         self._rows = []
         self._sel_range = None
+        self._src_text = None
         self.setExtraSelections([])
 
     def clear(self):
@@ -850,3 +888,34 @@ class RichOutput(QTextEdit):
             out.append(item)
             chars += size
         return out
+
+
+def show_hexdump(parent, data: bytes, title: str = "Hex dökümü"):
+    """Baytların klasik dökümü (konum | hex | metin) salt-okunur bir pencerede."""
+    from PySide6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit, QDialogButtonBox, QLabel
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(title)
+    lay = QVBoxLayout(dlg)
+    lay.addWidget(QLabel(f"{len(data)} bayt · metin sütununda ASCII dışı baytlar Latin-1 harfi, "
+                         "denetim baytları '.'"))
+    view = QPlainTextEdit(R.hexdump(data))
+    view.setReadOnly(True)
+    view.setLineWrapMode(QPlainTextEdit.NoWrap)
+    mono = QFont("Consolas")
+    mono.setStyleHint(QFont.Monospace)
+    view.setFont(mono)
+    lay.addWidget(view)
+    bb = QDialogButtonBox(QDialogButtonBox.Close)
+    copy = bb.addButton("Dökümü kopyala", QDialogButtonBox.ActionRole)
+    copy.clicked.connect(lambda: QApplication.clipboard().setText(view.toPlainText()))
+    bb.rejected.connect(dlg.reject)
+    lay.addWidget(bb)
+    # metin sütunu kesilmesin: en uzun satır + kenar boşlukları + kaydırma çubuğu
+    from PySide6.QtGui import QFontMetrics
+    fm = QFontMetrics(view.font())
+    first = R.hexdump(data[:16]) or " " * 78
+    w = fm.horizontalAdvance(first + "  ") + view.verticalScrollBar().sizeHint().width() + 60
+    dlg.resize(max(820, w), 540)
+    dlg.setAttribute(Qt.WA_DeleteOnClose)
+    dlg.show()
+    return dlg

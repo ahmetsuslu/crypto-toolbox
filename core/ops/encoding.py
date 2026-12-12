@@ -12,6 +12,7 @@ import quopri
 import re
 import urllib.parse
 
+from ..rawbytes import decode_lossless, encode_lossless
 from ..operation import Operation, Param
 from ..util import (to_bytes, from_bytes, hex_to_bytes, b64_to_bytes,
                     BYTE_INPUT_FORMATS, BYTE_OUTPUT_FORMATS)
@@ -397,9 +398,10 @@ class URLOp(Operation):
     def run(self, data, p):
         if p["direction"] == "Encode":
             fn = urllib.parse.quote_plus if p["plus"] else urllib.parse.quote
-            return fn(data)
-        fn = urllib.parse.unquote_plus if p["plus"] else urllib.parse.unquote
-        return fn(data)
+            return fn(encode_lossless(data))           # ham baytlar özgün değerleriyle (%CE…)
+        if p["plus"]:
+            data = data.replace("+", " ")
+        return decode_lossless(urllib.parse.unquote_to_bytes(data))   # UTF-8 olmayan baytlar kayıpsız
 
 
 class HTMLEntityOp(Operation):
@@ -426,7 +428,7 @@ class QuotedPrintableOp(Operation):
         if p["direction"] == "Encode":
             return quopri.encodestring(_src(data, p)).decode("ascii")
         # Kısmen kodlanmış (ham 8-bit karakter içeren) metin de çözülür
-        return _dst(quopri.decodestring(data.encode("utf-8")), p)
+        return _dst(quopri.decodestring(encode_lossless(data)), p)
 
 
 class DecompressOp(Operation):

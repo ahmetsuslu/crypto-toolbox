@@ -10,6 +10,7 @@ import hashlib
 from dataclasses import replace
 from types import MappingProxyType
 
+from ..rawbytes import encode_lossless
 from ..operation import Operation, Param
 from ..util import to_bytes, from_bytes, BYTE_INPUT_FORMATS, BYTE_OUTPUT_FORMATS
 
@@ -514,8 +515,8 @@ class OpenSSLAESOp(Operation):
         md = p["md"]
         pw_str = p["password"]
         if p.get("pw_sha256"):
-            pw_str = hashlib.sha256(pw_str.encode("utf-8")).hexdigest()
-        pw = pw_str.encode("utf-8")
+            pw_str = hashlib.sha256(encode_lossless(pw_str)).hexdigest()
+        pw = encode_lossless(pw_str)
         if p["direction"] == "Decrypt":
             in_fmt = p["in_fmt"]
             # Hex çıktıyla şifrelenip Base64 seçili bırakılmış girdi: saf hex ve 'Salted__'

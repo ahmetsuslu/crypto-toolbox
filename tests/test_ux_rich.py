@@ -367,8 +367,10 @@ class CandidateMenuTest(_Base):
         self.assertIsInstance(menu, QMenu)
         # v1.30: Otomatik analiz adayında ileri taşıma eylemleri (araç listesi verilmemişse
         # "araca gönder" alt menüsü yok)
+        # v1.35: adayın sonucu için "Hex olarak kopyala" / "Hex dökümü…" (ham baytlar birebir)
         self.assertEqual(self._texts(menu), ["Sonucu girdiye gönder", "Pano'ya ekle", "Reçete olarak aç",
-                                             "Akışı göster", "—", "Bu adaydan Magic'e devam et",
+                                             "Akışı göster", "—", "Hex olarak kopyala", "Hex dökümü…",
+                                             "—", "Bu adaydan Magic'e devam et",
                                              "Genel anahtar yap", "Pano'ya anahtar adayı olarak ekle",
                                              "—", "Kopyala", "Tümünü seç", "—",
                                              "Tüm raporu kopyala"])
@@ -736,3 +738,48 @@ class SelectionReadabilityTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RawBytesViewTest(unittest.TestCase):
+    """v1.35: ham baytlar çıktıda metin DEĞİŞTİRİLMEDEN gösterilir; kopya/taşıma birebir."""
+
+    def setUp(self):
+        _env.qapp()
+        from gui.rawfont import install
+        from gui.rich_output import RichOutput
+        install()
+        self.ro = RichOutput()
+        self.addCleanup(self.ro.deleteLater)
+
+    def test_plain_text_keeps_raw_chars_and_crlf_does_not_shift(self):
+        from core.rawbytes import decode_lossless, encode_lossless
+        data = b"a\r\nb\r\nc\xce\xc8d\r\n\xa0\x9f \xc3\xbc"
+        t = decode_lossless(data)
+        self.ro.setPlainText(t)
+        got = self.ro.toPlainText()
+        self.assertEqual(encode_lossless(got), data.replace(b"\r\n", b"\n"),
+                         "ham baytlar ve geçerli ü korunur (CRLF yalnız satır sonu olur)")
+        self.ro.selectAll()
+        md = self.ro.createMimeDataFromSelection()
+        self.assertEqual(encode_lossless(md.text()), data.replace(b"\r\n", b"\n"))
+
+    def test_raw_tooltip(self):
+        from core.rawbytes import decode_lossless
+        self.ro.setPlainText(decode_lossless(b"A\xceB"))
+        self.assertEqual(self.ro._raw_tip(1), "ham bayt 0xCE (206)")
+        self.assertIsNone(self.ro._raw_tip(0))
+
+    def test_raw_glyphs_come_from_the_bundled_font(self):
+        from PySide6.QtGui import QFontDatabase, QFont, QFontMetrics
+        self.assertIn("CTB Raw Bytes", QFontDatabase.families())
+        fm = QFontMetrics(QFont("CTB Raw Bytes"))
+        for b in (0x80, 0x9F, 0xA0, 0xAD, 0xCE, 0xFF):
+            self.assertTrue(fm.inFontUcs4(0xF700 + b), hex(b))
+        # yazı tipi YALNIZ ham bayt karakterlerini içerir: normal harfler uygulamanın yazı tipinden gelir
+        try:
+            from fontTools.ttLib import TTFont
+        except ImportError:
+            self.skipTest("fontTools yok")
+        from gui.rawfont import _font_path
+        cmap = TTFont(_font_path()).getBestCmap()
+        self.assertEqual(set(cmap), set(range(0xF780, 0xF800)))

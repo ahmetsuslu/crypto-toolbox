@@ -63,6 +63,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\assets\ctb-raw-bytes-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; kurulumdan önce açık programı kapatan yardımcı (kurulmaz; bkz. PrepareToInstall)
 Source: "close_app.ps1"; Flags: dontcopy
 

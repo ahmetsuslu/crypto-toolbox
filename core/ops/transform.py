@@ -15,6 +15,7 @@ import re
 import sys
 
 from ..operation import Operation, Param
+from ..rawbytes import decode_lossless, encode_lossless
 from ..util import to_bytes, from_bytes
 
 # CPython 3.11+ ondalık int↔str dönüşümünü 4300 haneyle sınırlar; "tek büyük tamsayı"
@@ -446,14 +447,14 @@ class RadixOp(Operation):
         text_out = tbs.startswith("Metin")
 
         if text_in:
-            nums, src_byte = list(data.encode("utf-8")), True
+            nums, src_byte = list(encode_lossless(data)), True
         elif text_out:
             nums, src_byte = self._bytestream(data, fb), True
         else:
             nums, src_byte = self._tokens(data, fb), False
 
         if text_out:
-            return bytes(nums).decode("utf-8", "replace")
+            return decode_lossless(bytes(nums))
         tb = int(tbs.split()[0])
         parts = [self._fmt(n, tb, p, pad2=src_byte) for n in nums]
         if src_byte and tb in (16, 2) and not p["prefix"]:
@@ -552,7 +553,7 @@ def _bits_to_text(bits, bpg, lsb, reverse_all, encoding, pad):
             chunk = chunk[::-1]
         vals.append(int(chunk, 2))
     if all(v < 256 for v in vals):
-        return bytes(vals).decode(encoding, errors="replace")
+        return decode_lossless(bytes(vals), encoding)
     return "".join(_safe_chr(v) for v in vals)      # bpg>8: kod noktası
 
 

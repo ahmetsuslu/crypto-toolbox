@@ -126,7 +126,8 @@ class RadixTest(unittest.TestCase):
         self.assertEqual(self.conv("255", B10, B16), "ff")
         self.assertEqual(self.conv("195 167", B10, TEXT), "ç")          # sınır değerler geçerli
         self.assertEqual(self.conv("303 247", B8, TEXT), "ç")
-        self.assertEqual(self.conv("0 255", B10, TEXT), "\x00�")
+        # v1.35: geçersiz bayt kayıpsız ham karakter (U+F700+bayt) olur; bayta birebir geri döner
+        self.assertEqual(self.conv("0 255", B10, TEXT), "\x00\uf7ff")
 
     def test_sign_is_single_and_before_the_prefix(self):
         for data, fb in (("0x-5", B16), ("0x-5", AUTO), ("--5", B10), ("+-5", B10),

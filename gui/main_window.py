@@ -47,6 +47,8 @@ from .tool_list import (PlusDelegate, ViewSwitch, FoldCompleter, FAVORITE_ROLE, 
                         category_hit, fold as _tool_fold)
 from .updater import UpdateChecker, RELEASES_URL, REPO_URL
 from . import updater as _updater
+from core import rawbytes as _raw
+from . import rawfont as _rawfont
 from .rich_output import RichOutput
 from .brute import BruteForceDialog
 from .flow import FlowDialog
@@ -1288,6 +1290,7 @@ class MainWindow(QMainWindow):
         self.clear_btn = self.in_bar.widgetForAction(self.act_clear)
         self.input = QPlainTextEdit()
         self.input.setFont(self._symbol_font(fonts.mono_font(self.font_zoom.pt())))
+        self._input_raw_hl = _rawfont.RawHighlighter(self.input.document())   # ham baytları boyar
         self.font_zoom.add(self.input)
         self.input.setTabChangesFocus(True)     # Tab sekme yazmaz, sonraki alana geçer
         self.input.setPlaceholderText(self._IN_PLACEHOLDER)
@@ -2550,10 +2553,13 @@ class MainWindow(QMainWindow):
         top = ""
         if cnt:
             ch, k = cnt.most_common(1)[0]
-            top = f"  ·  en sık: '{ch}' ×{k}"
+            shown = f"{ch}' (0x{_raw.raw_byte(ch):02X})" if _raw.is_raw(ch) else f"{ch}'"
+            top = f"  ·  en sık: '{shown} ×{k}"
         uniq = len(set(s))
+        raw = _raw.raw_count(s)
+        rawtxt = f"  ·  {raw} ham bayt" if raw else ""
         return (f"{n} karakter  ·  {letters} harf  ·  {digits} rakam  ·  "
-                f"{spaces} boşluk  ·  {lines} satır  ·  {uniq} benzersiz{top}")
+                f"{spaces} boşluk  ·  {lines} satır  ·  {uniq} benzersiz{rawtxt}{top}")
 
     # ------------------------------------------------- pencere durumu kalıcılığı
     @staticmethod
@@ -4052,8 +4058,9 @@ class MainWindow(QMainWindow):
         kutuları ve Pano kartları)."""
         f = QFont(f)
         fams = list(f.families()) or [f.family()]
-        if cls._SYMBOL_FAMILY not in fams:
-            f.setFamilies(fams + [cls._SYMBOL_FAMILY])
+        extra = [x for x in (cls._SYMBOL_FAMILY, _rawfont.FAMILY) if x not in fams]
+        if extra:
+            f.setFamilies(fams + extra)      # ham bayt gliflerinin yedeği de (bkz. gui.rawfont)
         return f
 
     def _recipe_mono(self):

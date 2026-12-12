@@ -88,6 +88,8 @@ class FlowDialog(ToolWindow):
         mono = QFont("Consolas")
         mono.setStyleHint(QFont.Monospace)
         self.view = QPlainTextEdit()
+        from .rawfont import RawHighlighter
+        self._raw_hl = RawHighlighter(self.view.document())   # ham baytları boyar
         self.view.setReadOnly(True)
         self.view.setFont(mono)
         self.body.addWidget(self.view, 1)

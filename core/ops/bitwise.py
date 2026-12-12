@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..operation import Operation, Param
+from ..rawbytes import decode_lossless
 from ..util import to_bytes, from_bytes, BYTE_INPUT_FORMATS, BYTE_OUTPUT_FORMATS
 
 IN = Param("in_fmt", "Giriş formatı", "choice", default="UTF-8", choices=BYTE_INPUT_FORMATS)
@@ -49,10 +50,7 @@ class XORBruteOp(Operation):
             res = b.translate(bytes(c ^ k for c in range(256)))
             if p["printable"] and res.translate(None, _PRINTABLE):
                 continue
-            try:
-                txt = res.decode("utf-8")
-            except UnicodeDecodeError:
-                txt = res.decode("latin-1")
+            txt = decode_lossless(res)       # UTF-8 olmayan baytlar kayıpsız ham karakter
             lines.append(f"{k:3d} (0x{k:02x}): {txt}")
         return "\n".join(lines) if lines else "(yazdırılabilir sonuç yok)"
 

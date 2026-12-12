@@ -491,6 +491,8 @@ class CandidateTable(QWidget):
         mono = QFont("Consolas")
         mono.setStyleHint(QFont.Monospace)
         self.detail = QPlainTextEdit()
+        from .rawfont import RawHighlighter
+        self._detail_raw_hl = RawHighlighter(self.detail.document())   # ham baytları boyar
         self.detail.setReadOnly(True)
         self.detail.setFont(mono)
         dv.addWidget(self.detail, 1)

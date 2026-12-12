@@ -110,6 +110,17 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
     (`jacque`,`fresco`,`give`,`it`,`…` → `jacquefrescogiveit…` ve tüm diğer dizilişler). Sıralı
     altküme sayısı parça sayısıyla faktöriyel büyüdüğü için üretim bir tavanla sınırlanır
     (Magic 20.000, Tam Brute-Force 200.000); tavan aşılırsa girdi profili/akış bunu bildirir.
+- **v1.35.0 — kayıpsız ham baytlar:** şifre çözme ve Base64/Hex/Base58… çözücülerin çıktısında
+  UTF-8 olmayan baytlar artık `�` olmaz: her bayt kendi değeriyle korunur, ekranda **Latin-1 harfi
+  olarak ayrı renkte** görünür (0xCE → Î; üzerine gelince `ham bayt 0xCE`). Farklı baytlar farklı
+  harf olduğu için yerine koyma alfabesi gibi yapılar gözle görülür. Sonraki araçlara (Hex, Base64,
+  XOR, AES…) baytlar birebir gider; kopyalama, "Girdiye taşı" ve Pano korur. Çıktı sağ tık menüsünde
+  **Hex olarak kopyala** ve **Hex dökümü…** (konum | hex | metin); istatistik satırında ham bayt
+  sayısı. Magic/Brute puanlaması eskisiyle aynıdır. Gösterim için metin değiştirilmez: program
+  yalnız ham bayt karakterlerini çizen küçük bir yazı tipiyle gelir (`assets/ctb-raw-bytes.ttf`,
+  DejaVu Sans Mono'dan türetilmiş; lisansı `assets/ctb-raw-bytes-LICENSE.txt`; üretici
+  `tools/make_raw_font.py`) — girdi, çıktı, tablolar ve Pano aynı biçimde gösterir; görünmez
+  baytlar (0x80–0xA0, 0xAD) içinde hex değeri yazan küçük kutu olarak çizilir.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

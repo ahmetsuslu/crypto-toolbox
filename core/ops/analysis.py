@@ -11,6 +11,8 @@ import math
 import re
 import time
 import urllib.parse
+
+from ..rawbytes import decode_lossless, encode_lossless, junk_count
 from collections import Counter
 
 from ..operation import Operation, Param
@@ -314,14 +316,14 @@ def _bin_decode(s):
     if len(bits) < 8:
         raise ValueError
     end = len(bits) - len(bits) % 8
-    return bytes(int(bits[i:i + 8], 2) for i in range(0, end, 8)).decode("utf-8", "replace")
+    return decode_lossless(bytes(int(bits[i:i + 8], 2) for i in range(0, end, 8)))
 
 
 def _oct_decode(s):
     toks = re.split(r"[\s,]+", s.strip())
     if not all(re.fullmatch(r"[0-7]{1,3}", t) for t in toks if t):
         raise ValueError
-    return bytes(int(t, 8) for t in toks if t).decode("utf-8", "replace")
+    return decode_lossless(bytes(int(t, 8) for t in toks if t))
 
 
 def _dec_decode(s):
@@ -329,7 +331,7 @@ def _dec_decode(s):
     vals = [int(t) for t in toks if t]
     if not vals or any(not 0 <= v < 256 for v in vals):
         raise ValueError
-    return bytes(vals).decode("utf-8", "replace")
+    return decode_lossless(bytes(vals))
 
 
 def _pad64(x):
@@ -398,43 +400,43 @@ def _dec_b64(t):
     c = re.sub(r"\s", "", t)
     if not c or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", c):
         raise ValueError
-    return base64.b64decode(_pad64(c)).decode("utf-8", "replace")
+    return decode_lossless(base64.b64decode(_pad64(c)))
 
 
 def _dec_b64url(t):
     c = re.sub(r"\s", "", t)
     if not c or not re.fullmatch(r"[A-Za-z0-9_\-]+={0,2}", c) or ("-" not in c and "_" not in c):
         raise ValueError
-    return base64.urlsafe_b64decode(_pad64(c)).decode("utf-8", "replace")
+    return decode_lossless(base64.urlsafe_b64decode(_pad64(c)))
 
 
 def _dec_b32(t):
     c = re.sub(r"\s", "", t).upper()
     if not c or not re.fullmatch(r"[A-Z2-7]+={0,6}", c):
         raise ValueError
-    return base64.b32decode(c).decode("utf-8", "replace")
+    return decode_lossless(base64.b32decode(c))
 
 
 def _dec_hex(t):
     c = re.sub(r"[^0-9a-fA-F]", "", t)
     if len(c) < 2 or len(c) % 2:
         raise ValueError
-    return binascii.unhexlify(c).decode("utf-8", "replace")
+    return decode_lossless(binascii.unhexlify(c))
 
 
 def _dec_b58(t):
     c = re.sub(r"\s", "", t)
     if not c or not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]+", c):
         raise ValueError
-    return _b58decode(c).decode("utf-8", "replace")
+    return decode_lossless(_b58decode(c))
 
 
 def _dec_a85(t):
-    return base64.a85decode(re.sub(r"\s", "", t)).decode("utf-8", "replace")
+    return decode_lossless(base64.a85decode(re.sub(r"\s", "", t)))
 
 
 def _dec_b85(t):
-    return base64.b85decode(re.sub(r"\s", "", t)).decode("utf-8", "replace")
+    return decode_lossless(base64.b85decode(re.sub(r"\s", "", t)))
 
 
 def _dec_b45(t):
@@ -873,13 +875,13 @@ def _magic_leaf(text, k, poll=None):
         if poll is not None and poll():
             break
         try:
-            raw = _bytes_from(body, fmt) if fmt != "UTF-8" else text.encode("utf-8")
+            raw = _bytes_from(body, fmt) if fmt != "UTF-8" else encode_lossless(text)
         except Exception:
             continue
         if len(raw) < 4:
             continue
         for key in _best_xor1(raw, k):
-            r = raw.translate(_XOR_TABLES[key]).decode("utf-8", "replace")
+            r = decode_lossless(raw.translate(_XOR_TABLES[key]))
             # hızlı ön eleme: baştaki 512 karakter okunur değilse anlam puanı hesaplanmaz
             if r and r != text and _printable_ratio(r[:512]) >= 0.85:
                 kw = {"key": f"{key:02x}", "key_fmt": "Hex", "in_fmt": fmt, "out_fmt": "UTF-8"}
@@ -1313,7 +1315,7 @@ class AutoAnalyzeOp(Operation):
             meaning_of[text] = m
             if is_shift and m < max(MEANING_MIN, base_lang + 0.05):
                 return
-            if pr < 0.8 and m < 0.3 and "\ufffd" in text:
+            if pr < 0.8 and m < 0.3 and junk_count(text):
                 return
             rd = _readable_ratio(_sample(text))
             n = len(steps)
@@ -1362,7 +1364,7 @@ class AutoAnalyzeOp(Operation):
                 return
             # Çöp: bozuk çözüm (U+FFFD içeriyor), büyük kısmı okunur değil ve İngilizce de değil.
             # (Çoğu okunur olan — ör. Latin-1/cp1254 kodlu Türkçe — metinler aday kalır.)
-            if pr < 0.8 and en < 0.3 and "\ufffd" in text:
+            if pr < 0.8 and en < 0.3 and junk_count(text):
                 return
             sc = max(0.0, pr * 0.5 + en * 0.5 - _STEP_PENALTY * (len(steps) - 1))
             prev = best.get(text)
@@ -1395,7 +1397,7 @@ class AutoAnalyzeOp(Operation):
                     except (TypeError, ValueError):
                         kt, lab = item, ""
                     kt = str(kt)
-                    if kt.count("\ufffd") > 0.05 * len(kt) or _printable_ratio(kt) < 0.9:
+                    if junk_count(kt) > 0.05 * len(kt) or _printable_ratio(kt) < 0.9:
                         skipped_keys += 1   # bozuk karakterli (okunmaz) madde anahtar sayılmaz
                         continue
                     if kt.strip() and all(kt != q[0] for q in pool):
@@ -1518,7 +1520,7 @@ class AutoAnalyzeOp(Operation):
             if not frontier or truncated:
                 break
         if "%" in s:
-            t = _try_text(lambda: urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace"))
+            t = _try_text(lambda: decode_lossless(urllib.parse.unquote_to_bytes(s)))
             if t and t not in seen:
                 spec = _decoder_spec("URL kodlama", None, s, t) if specs else None
                 record([_make_step("URL kodlama", "—", t, spec, s, spec_cache)], t)
@@ -1624,7 +1626,7 @@ class AutoAnalyzeOp(Operation):
                             nodes += 1
                             if not r3 or r3 == btxt or r3 in seen or _key_echo(r3, key2):
                                 continue
-                            if (r3.count("\ufffd") > 0.05 * len(r3)
+                            if (junk_count(r3) > 0.05 * len(r3)
                                     and _mixed_meaning(r3) < MEANING_MIN):
                                 continue
                             if spec2 is not None:
@@ -1658,7 +1660,7 @@ class AutoAnalyzeOp(Operation):
                             nodes += 1
                             if not r or r == text0 or r in seen or _key_echo(r, key):
                                 continue
-                            if r.count("\ufffd") > 0.05 * len(r) and _mixed_meaning(r) < MEANING_MIN:
+                            if junk_count(r) > 0.05 * len(r) and _mixed_meaning(r) < MEANING_MIN:
                                 continue        # yanlış anahtarın bozuk bayt çıktısı
                             if spec is not None:
                                 spec = (spec[0], spec[1], spec[2],
@@ -1681,7 +1683,7 @@ class AutoAnalyzeOp(Operation):
                                     continue
                                 # bozuk bayt (U+FFFD) ağırlıklı çözüm aday değildir: yanlış anahtarın
                                 # çıktısını Base64/Hex diye çözmek çoğu zaman böyle çöp verir
-                                if r2.count("\ufffd") > 0.05 * len(r2):
+                                if junk_count(r2) > 0.05 * len(r2):
                                     continue
                                 p2 = _step_params(an, afn, r, r2)
                                 sp2 = _decoder_spec(an, afn, r, r2) if specs else None
@@ -1854,13 +1856,13 @@ def _bytes_from(text, fmt):
         return base64.b64decode(t + "=" * ((4 - len(t) % 4) % 4))
     if fmt == "Hex":
         return binascii.unhexlify(re.sub(r"[^0-9a-fA-F]", "", text))
-    return text.encode("utf-8")
+    return encode_lossless(text)
 
 
 def _keybytes(kval, kfmt):
     if kfmt == "Hex":
         return binascii.unhexlify(kval)
-    return kval.encode("utf-8")
+    return encode_lossless(kval)
 
 
 def _aes_cbc_iv_prefixed(kval, kfmt, raw):
@@ -1876,7 +1878,7 @@ def _aes_cbc_iv_prefixed(kval, kfmt, raw):
         pt = unpad(pt, 16)
     except Exception:
         pass
-    return pt.decode("utf-8", "replace")
+    return decode_lossless(pt)
 
 
 #: Tam Brute-Force'ta açılıp kapatılabilen algoritma aileleri (GUI onay kutuları)
@@ -1963,7 +1965,7 @@ class _KeyedCtx:
         """Hash-türetilmiş anahtarlar (hex) — anahtar başına bir kez hesaplanır."""
         d = self._digs.get(key)
         if d is None:
-            kb = key.encode("utf-8", "replace")
+            kb = encode_lossless(key.encode("utf-8", "replace").decode("utf-8"))
             d = self._digs[key] = {"md5": hashlib.md5(kb).hexdigest(),
                                    "sha256": hashlib.sha256(kb).hexdigest()}
         return d
@@ -2078,7 +2080,7 @@ def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin
     aes = ctx.aes
     if on("aes") and ctx.have_aes:
         aes_keys = []
-        if len(key.encode("utf-8")) in (16, 24, 32):
+        if len(encode_lossless(key)) in (16, 24, 32):
             aes_keys.append((f"{ks}", key, "UTF-8", "raw"))
         aes_keys.append((f"md5({ks})", digs["md5"], "Hex", "md5"))        # 16 bayt → AES-128
         aes_keys.append((f"sha256({ks})", digs["sha256"], "Hex", "sha256"))  # 32 bayt → AES-256 (parola=sha256hex)
