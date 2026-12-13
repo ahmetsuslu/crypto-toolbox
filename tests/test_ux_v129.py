@@ -978,7 +978,7 @@ class BruteWindowTest(_Base):
         self.assertEqual(at_show, {"send_to_input": True, "pin_requested": True,
                                    "open_as_recipe": True})
         dlg = self.w._brute_dlg
-        self.assertEqual(self.start.call_count, 1, "autostart")
+        self.assertEqual(self.start.call_count, 0, "v1.37.1: açılınca başlamaz")
         self.assertIsNone(dlg.parent())
         for sig in ("send_to_input", "pin_requested", "open_as_recipe"):
             self.assertTrue(signal_connected(dlg, sig), sig)

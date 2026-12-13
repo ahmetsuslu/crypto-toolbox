@@ -3201,7 +3201,9 @@ class MainWindow(QMainWindow):
         node = self.current_step if isinstance(self.current_step, dict) else None
         label = node["parent"]["op"].name if node is not None and node["parent"] else ""
         op = self.registry.get(self._MAGIC)
-        dlg = BruteForceDialog(op, text, ukeys, 4, None, target_label=label, autostart=True)
+        # v1.37.1: pencere açılınca başlamaz; kullanıcı algoritmaları/anahtarları gözden geçirip
+        # ▶ Başlat'a basar
+        dlg = BruteForceDialog(op, text, ukeys, 4, None, target_label=label)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         if self.testAttribute(Qt.WA_DontShowOnScreen):     # gösterilmeyen pencerenin yardımcısı
             dlg.setAttribute(Qt.WA_DontShowOnScreen, True)
@@ -3213,11 +3215,10 @@ class MainWindow(QMainWindow):
         # Listedeki boş anahtar "anahtarsız deneme"dir; aday olarak sayılmaz.
         n_keys = len([k for k in ukeys if k.strip()])
         total, marked = self.pinboard.counts()
-        msg = (f"Tam Brute-Force başladı · {n_keys} {strings.ANAHTAR_ADAYI} · 4 "
-               f"{strings.DERINLIK}")
+        msg = f"Tam Brute-Force penceresi açıldı · {n_keys} {strings.ANAHTAR_ADAYI}"
         if total > marked:
             msg += f" · {total - marked} madde {strings.ANAHTAR_ADAYI} değil"
-        self._say(msg)
+        self._say(msg + " · ayarları gözden geçirip ▶ Başlat'a basın")
 
     # --- adaydan sonraki adım ---
     def _send_text_to_input(self, text):

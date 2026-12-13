@@ -1537,8 +1537,8 @@ class CategorySearchNoiseTest(_Base):
 
 # --------------------------------------------------------------------------
 class BruteStatusMessageTest(_Base):
-    """UX planı Aşama 8: pencere son aile seçimiyle kendiliğinden başlar; durum çubuğu bunu
-    söyler. Anahtarlar Pano'nun "anahtar adayı" işaretli maddeleridir; işaretsiz madde sayısı
+    """UX planı Aşama 8 (v1.37.1'den beri): pencere açılır ama kendiliğinden başlamaz; durum
+    çubuğu ▶ Başlat'ı söyler. Anahtarlar Pano'nun "anahtar adayı" işaretli maddeleridir; işaretsiz madde sayısı
     iletide yazar."""
 
     def test_status_matches_dialog_state(self):
@@ -1550,13 +1550,13 @@ class BruteStatusMessageTest(_Base):
         dlg = self.w._brute_dlg
         try:
             self.assertIsNone(dlg.parent(), "Brute penceresi ebeveynsiz açılır")
-            self.assertIsNotNone(dlg.worker, "pencere aramayı kendiliğinden başlatır")
-            # v1.36.2: arama düzenlenebilir listeyle yapılır (boş genel anahtar listede yer almaz)
-            self.assertEqual(dlg._keys, ["ANAHTAR"], "işaretsiz madde anahtar değil")
+            # v1.37.1: pencere kendiliğinden BAŞLAMAZ; kullanıcı ▶ Başlat'a basar
+            self.assertIsNone(dlg.worker, "pencere açılınca arama başlamaz")
+            self.assertEqual(dlg.edited_keys(), ["ANAHTAR"], "işaretsiz madde anahtar değil")
             msg = self.w.statusBar().currentMessage()
-            self.assertIn("başladı", msg)
+            self.assertIn("açıldı", msg)
+            self.assertIn("Başlat", msg)
             self.assertIn("1 anahtar adayı", msg)       # panodaki 1 madde ('' aday sayılmaz)
-            self.assertIn("4 derinlik", msg)
             self.assertNotIn("safha", msg)
             self.assertIn("1 madde anahtar adayı değil", msg)
         finally:
