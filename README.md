@@ -9,7 +9,7 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- **100 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+- **101 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
   Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
@@ -142,6 +142,9 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 - **v1.36.4:** Pano'ya **arabellekten yapıştırma**: başka bir yerde kopyaladığınız metni Pano
   odaktayken **Ctrl+V** ile ya da Pano'nun altındaki **Yapıştır** düğmesiyle yeni madde olarak
   ekleyin (notu "Arabellek"). Not kutusunun içindeyken Ctrl+V nota yapıştırır.
+- **v1.37.0:** Yeni araç **Metin düzenleme → Konum seç (asal, Fibonacci…)**: sırası asal
+  (2, 3, 5, 7, 11…), Fibonacci, kare ya da üçgen sayı olan karakterleri alır veya çıkarır
+  (gerisi kalır). Sayım 1'den ya da 0'dan başlatılabilir; boşluklar istenirse sayılmaz.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

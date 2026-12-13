@@ -317,6 +317,97 @@ class DeinterleaveOp(Operation):
         return sep.join(s[i::n] for i in range(n))
 
 
+def _primes_upto(n: int) -> bytearray:
+    """Eratosthenes eleği: is_p[k] = 1 ⇔ k asal (0 ≤ k ≤ n)."""
+    is_p = bytearray([1]) * (n + 1)
+    is_p[:2] = bytearray(min(2, n + 1))
+    k = 2
+    while k * k <= n:
+        if is_p[k]:
+            is_p[k * k::k] = bytearray(len(range(k * k, n + 1, k)))
+        k += 1
+    return is_p
+
+
+def _sequence_set(kind: str, n: int) -> set:
+    """`kind` dizisinin n'ye kadar (dahil) olan pozitif üyeleri."""
+    if kind.startswith("Asal"):
+        is_p = _primes_upto(n)
+        return {k for k in range(2, n + 1) if is_p[k]}
+    out = set()
+    if kind.startswith("Fibonacci"):
+        a, b = 1, 2
+        while a <= n:
+            out.add(a)
+            a, b = b, a + b
+    elif kind.startswith("Kare"):
+        k = 1
+        while k * k <= n:
+            out.add(k * k)
+            k += 1
+    elif kind.startswith("Üçgen"):
+        k = 1
+        while k * (k + 1) // 2 <= n:
+            out.add(k * (k + 1) // 2)
+            k += 1
+    else:
+        raise ValueError(f"Bilinmeyen dizi: {kind}")
+    return out
+
+
+def _clusters(data: str):
+    """Harf + ardından gelen birleşen işaretler (ör. 'e' + U+0301) TEK konum sayılır; yoksa
+    seçim harfi düşürüp aksanı yalnız bırakabilirdi."""
+    i, n = 0, len(data)
+    while i < n:
+        j = i + 1
+        while j < n and unicodedata.combining(data[j]):
+            j += 1
+        yield data[i:j]
+        i = j
+
+
+class SelectPositionsOp(Operation):
+    name = "Konum seç (asal, Fibonacci…)"
+    category = "Metin düzenleme"
+    description = ("Sırası bir sayı dizisinde olan karakterleri alır ya da çıkarır. Asal: 2, 3, 5, "
+                   "7, 11…; Fibonacci: 1, 2, 3, 5, 8…; kare: 1, 4, 9…; üçgen: 1, 3, 6, 10…. "
+                   "'1'den say' ile ilk karakter 1. konumdur (asal seçimi 2., 3., 5. karakterleri "
+                   "alır); '0'dan say' ile ilk karakter 0. konumdur. 'Boşlukları yok say' açıkken "
+                   "konumlar yalnız boşluk olmayan karakterlerde sayılır; boşluklar hiç seçilmez "
+                   "('Seçilenleri al'da düşer, 'çıkar'da yerinde kalır). Aksanlı harf (ayrık "
+                   "birleşen işaretli olsa da) tek karakter sayılır.")
+
+    SEQS = ["Asal sayılar (2, 3, 5, 7, 11…)", "Fibonacci (1, 2, 3, 5, 8…)",
+            "Kare sayılar (1, 4, 9, 16…)", "Üçgen sayılar (1, 3, 6, 10…)"]
+    BASES = ["1'den say (ilk karakter = 1)", "0'dan say (ilk karakter = 0)"]
+    MODES = ["Seçilenleri al", "Seçilenleri çıkar (gerisi kalır)"]
+
+    def params(self):
+        return [Param("seq", "Dizi", "choice", default=self.SEQS[0], choices=self.SEQS),
+                Param("base", "Sayım", "choice", default=self.BASES[0], choices=self.BASES),
+                Param("mode", "İşlem", "choice", default=self.MODES[0], choices=self.MODES),
+                Param("ignore_ws", "Boşlukları yok say", "bool", default=False)]
+
+    def run(self, data, p):
+        start = 0 if str(p.get("base") or "1").startswith("0") else 1
+        keep = not str(p.get("mode") or "Seçilenleri al").startswith("Seçilenleri çıkar")
+        ignore_ws = bool(p.get("ignore_ws"))
+        counted = sum(1 for ch in _clusters(data) if not (ignore_ws and ch.isspace()))
+        chosen = _sequence_set(str(p.get("seq") or self.SEQS[0]), counted - 1 + start)
+        out = []
+        pos = start
+        for ch in _clusters(data):
+            if ignore_ws and ch.isspace():
+                if not keep:
+                    out.append(ch)
+                continue
+            if (pos in chosen) == keep:
+                out.append(ch)
+            pos += 1
+        return "".join(out)
+
+
 class ConstantTextOp(Operation):
     name = "Sabit metin"
     category = "Metin düzenleme"
@@ -334,5 +425,5 @@ OPERATIONS = [
     RemoveWhitespaceOp(), TrimOp(), CollapseSpacesOp(), ChangeCaseOp(),
     FindReplaceOp(), RemoveCharsOp(), KeepOnlyOp(), LineOpsOp(),
     FilterLinesOp(), ChunkOp(), NormalizeUnicodeOp(), DeinterleaveOp(),
-    ConstantTextOp(),
+    SelectPositionsOp(), ConstantTextOp(),
 ]

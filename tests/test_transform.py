@@ -8,7 +8,7 @@ import unittest
 from core.ops.transform import (ABBinaryOp, BigIntBytesOp, LetterBigIntOp,
                                 LetterDigitOp, RadixOp)
 from core.ops import transform
-from core.ops.textops import ChangeCaseOp, DeinterleaveOp
+from core.ops.textops import ChangeCaseOp, DeinterleaveOp, SelectPositionsOp, _primes_upto
 
 TEXT = "Metin (UTF-8)"
 AUTO = "Oto (önekten)"
@@ -669,6 +669,65 @@ class ChangeCaseTest(unittest.TestCase):
         self.assertTrue(self.case("\n" * 20000 + "son", self.SENT).endswith("\nSon"))
 
 
+class SelectPositionsTest(unittest.TestCase):
+    """v1.37: sırası asal / Fibonacci / kare / üçgen olan karakterleri al ya da çıkar."""
+    AZ = "abcdefghijklmnopqrstuvwxyz"
+
+    def setUp(self):
+        self.op = SelectPositionsOp()
+
+    def run_op(self, data, seq=0, base=0, mode=0, ignore_ws=False):
+        O = SelectPositionsOp
+        return self.op.run(data, {"seq": O.SEQS[seq], "base": O.BASES[base],
+                                  "mode": O.MODES[mode], "ignore_ws": ignore_ws})
+
+    def test_primes_one_based(self):
+        # 1'den sayınca 2., 3., 5., 7., 11., 13. ... karakterler
+        self.assertEqual(self.run_op(self.AZ), "bcegkmqsw")
+
+    def test_primes_zero_based(self):
+        self.assertEqual(self.run_op(self.AZ, base=1), "cdfhlnrtx")
+
+    def test_exclude_keeps_the_rest(self):
+        self.assertEqual(self.run_op("abcdefghijklm", mode=1), "adfhijl")
+        kept, dropped = self.run_op(self.AZ, mode=1), self.run_op(self.AZ)
+        self.assertEqual(len(kept) + len(dropped), len(self.AZ))
+
+    def test_other_sequences(self):
+        self.assertEqual(self.run_op(self.AZ, seq=1), "abcehmu")   # 1 2 3 5 8 13 21
+        self.assertEqual(self.run_op(self.AZ, seq=2), "adipy")     # 1 4 9 16 25
+        self.assertEqual(self.run_op(self.AZ, seq=3), "acfjou")    # 1 3 6 10 15 21
+
+    def test_ignore_whitespace(self):
+        self.assertEqual(self.run_op("ab cd ef", ignore_ws=True), "bce")
+        self.assertEqual(self.run_op("ab cd ef", ignore_ws=True, mode=1), "a d f")
+        self.assertEqual(self.run_op("ab cd ef"), "b de")           # boşluk da sayılır (2,3,5,7)
+
+    def test_edge_cases(self):
+        self.assertEqual(self.run_op(""), "")
+        self.assertEqual(self.run_op("a"), "")
+        self.assertEqual(self.run_op("a", mode=1), "a")
+        self.assertEqual(self.run_op("   ", ignore_ws=True), "")
+        self.assertEqual(self.run_op("😀😁😂", ), "😁😂")            # kod noktası başına konum
+        # ayrık aksan (e + U+0301) harfiyle birlikte tek konum: aksan yalnız kalmaz
+        self.assertEqual(self.run_op("e\u0301abcd"), "abd")
+        self.assertEqual(self.run_op("ae\u0301bcd"), "e\u0301bd")
+
+    def test_sieve(self):
+        self.assertEqual([k for k, v in enumerate(_primes_upto(30)) if v],
+                         [2, 3, 5, 7, 11, 13, 17, 19, 23, 29])
+        for n in (0, 1, 2):
+            self.assertEqual(len(_primes_upto(n)), n + 1)
+        self.assertEqual(sum(_primes_upto(100_000)), 9592)
+
+    def test_large_input_is_fast(self):
+        import time
+        t = time.perf_counter()
+        out = self.run_op("x" * 1_000_000)
+        self.assertEqual(len(out), 78498)                           # π(10^6)
+        self.assertLess(time.perf_counter() - t, 5)
+
+
 class DeinterleaveTest(unittest.TestCase):
     ONE = "Tek akış (offset'ten N'er)"
 
@@ -755,7 +814,7 @@ class ConstantTextTest(unittest.TestCase):
         self.assertIsNotNone(op)
         self.assertIn(op, reg.by_category("Metin düzenleme"))
         self.assertEqual(op.run("girdi", {"text": "sabit"}), "sabit")
-        self.assertEqual(len(reg.all()), 100)  # v1.30: Sıkıştırma aç, Base36, Base62; v1.31: Blok çıkar; v1.36: Kod sayfası dönüştür
+        self.assertEqual(len(reg.all()), 101)  # v1.30: Sıkıştırma aç, Base36, Base62; v1.31: Blok çıkar; v1.36: Kod sayfası dönüştür; v1.37: Konum seç
 
 
 if __name__ == "__main__":
