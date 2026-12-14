@@ -60,6 +60,15 @@ def _uses_padding(v):
 # Yalnız blok şifre ailesinde kullanılır (koşulu bu aileye özgüdür)
 IVFMT = Param("iv_fmt", "IV formatı", "choice", default="Hex", choices=["Hex", "UTF-8", "Base64"],
               active_if=_uses_iv)
+#: IV/nonce şifreli metnin başında mı? Kayıtta yoksa False (eski davranış: alandan okunur).
+_PREFIX_LABEL = "IV/nonce girdinin başında"
+_PREFIX_HELP = ("Açıkken Decrypt, IV/nonce'u çözülmüş şifreli metin baytlarının BAŞINDAN alır ve "
+                "kalanı çözer ('IV / Nonce' alanı yok sayılır); Encrypt kullandığı IV/nonce'u çıktı "
+                "baytlarının başına ekler (Base64/Hex kodlamasından önce), böylece gidiş-dönüş tutar.")
+IV_PREFIX = Param("iv_prefix", _PREFIX_LABEL, "bool", default=False,
+                  help=_PREFIX_HELP + " Uzunluk: blok boyu (AES 16, DES/3DES/Blowfish/CAST5 8); "
+                       "AES-GCM'de 12 bayt nonce. ECB'de etkisizdir.",
+                  active_if=_uses_iv)
 OUT = Param("out_fmt", "Çıkış formatı", "choice", default=AUTO, choices=[AUTO] + BYTE_OUTPUT_FORMATS,
             help="Oto: Encrypt → Base64; Decrypt → UTF-8 (geçerli UTF-8 değilse Hex).")
 
@@ -174,7 +183,7 @@ class _BlockCipher(Operation):
                 Param("mode", "Mod", "choice", default="CBC", choices=self._modes,
                       help="CFB = tam blok geri besleme (CFB-128 / 8 baytlık bloklarda CFB-64; "
                            "OpenSSL -cfb ile aynı). CFB8 = 8 bit geri besleme (OpenSSL -cfb8)."),
-                _iv(self.iv_example), IVFMT,
+                _iv(self.iv_example), IVFMT, IV_PREFIX,
                 Param("padding", "Dolgu (PKCS7)", "bool", default=True,
                       help="Yalnız ECB/CBC'de geçerlidir (diğer modlarda etkisizdir). Decrypt'te sonda "
                            "geçerli PKCS7 dolgusu varsa kaldırılır; dolgusuz/ham veri (ör. anahtar "
@@ -203,6 +212,14 @@ class _BlockCipher(Operation):
         }
         return modes[mode]()
 
+    @staticmethod
+    def _split_prefix(b, size):
+        """Şifreli metnin başındaki `size` baytlık IV/nonce'u ayırır."""
+        if len(b) < size:
+            raise ValueError(f"'{_PREFIX_LABEL}' açık: şifreli metin en az {size} bayt (IV/nonce) "
+                             f"olmalı; girdi yalnız {len(b)} bayt.")
+        return b[:size], b[size:]
+
     def _iv_of(self, p, size):
         try:
             return _iv_bytes(p["iv"], p["iv_fmt"], b"\x00" * size)
@@ -213,15 +230,23 @@ class _BlockCipher(Operation):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
         mode = p["mode"]
-        # ECB IV kullanmaz: alan ayrıştırılmaz (yarım yazılmış/bozuk IV ECB'yi düşürmesin)
-        iv = b"" if mode == "ECB" else self._iv_of(p, self._block)
-        if p["direction"] == "Encrypt":
+        prefix = bool(p.get("iv_prefix", False)) and mode != "ECB"
+        encrypt = p["direction"] == "Encrypt"
+        # ECB IV kullanmaz: alan ayrıştırılmaz (yarım yazılmış/bozuk IV ECB'yi düşürmesin).
+        # IV girdinin başındaysa çözmede alan yok sayılır (ayrıştırılmaz).
+        if mode == "ECB" or (prefix and not encrypt):
+            iv = b""
+        else:
+            iv = self._iv_of(p, self._block)
+        if encrypt:
             b = _read(data, p, True)
             if p["padding"] and mode in ("ECB", "CBC"):
                 b = pad(b, self._block)
             ct = self._make(mode, key, iv).encrypt(b)
-            return _write(ct, p, True)
+            return _write(iv + ct if prefix else ct, p, True)
         b = _read(data, p, False)
+        if prefix:
+            iv, b = self._split_prefix(b, self._block)
         cipher = self._make(mode, key, iv)      # anahtar/IV uzunluğu hataları önce gelsin
         if mode in ("ECB", "CBC") and len(b) % self._block:
             raise ValueError(
@@ -258,13 +283,22 @@ class AESOp(_BlockCipher):
             return super().run(data, p)
         # GCM ayrı ele alınır: şifreli metne 16 baytlık etiket eklenir
         key = to_bytes(p["key"], p["key_fmt"])
-        nonce = self._iv_of(p, 12)
+        prefix = bool(p.get("iv_prefix", False))
         if p["direction"] == "Encrypt":
+            nonce = self._iv_of(p, 12)
+            if prefix and len(nonce) != 12:
+                # Decrypt baştan tam 12 bayt keser: gidiş-dönüş için önekli nonce 12 bayt olmalı
+                raise ValueError("GCM'de 'IV/nonce girdinin başında' açıkken nonce 12 bayt olmalı "
+                                 f"(IV alanı {len(nonce)} bayt).")
             b = _read(data, p, True)
             c = AES.new(key, AES.MODE_GCM, nonce=nonce)
             ct, tag = c.encrypt_and_digest(b)
-            return _write(ct + tag, p, True)
+            return _write((nonce if prefix else b"") + ct + tag, p, True)
         raw = _read(data, p, False)
+        if prefix:
+            nonce, raw = self._split_prefix(raw, 12)
+        else:
+            nonce = self._iv_of(p, 12)
         if len(raw) < 16:
             raise ValueError("GCM girdisi 'şifreli metin + 16 bayt etiket' olmalı; "
                              f"girdi yalnız {len(raw)} bayt.")
@@ -352,16 +386,29 @@ class ChaCha20Op(Operation):
                       placeholder="0001020304050607", help=_ZERO_NOTE),
                 Param("nonce_fmt", "Nonce formatı", "choice", default="Hex",
                       choices=["Hex", "UTF-8", "Base64"]),
+                Param("iv_prefix", _PREFIX_LABEL, "bool", default=False,
+                      help=_PREFIX_HELP + " Baştaki nonce uzunluğu 'Baştaki nonce uzunluğu' alanından."),
+                Param("prefix_nonce_len", "Baştaki nonce uzunluğu (bayt)", "choice", default="8",
+                      choices=["8", "12"],
+                      help="Yalnız 'IV/nonce girdinin başında' açıkken Decrypt'te kullanılır: 8 bayt "
+                           "(orijinal ChaCha20) ya da 12 bayt (RFC 7539). Encrypt'te başa eklenen "
+                           "nonce, 'Nonce' alanındaki değerdir."),
                 _in(), OUT]
 
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
-        nonce = _iv_bytes(p["nonce"], p["nonce_fmt"], b"\x00" * 8)
         enc = p["direction"] == "Encrypt"
+        prefix = bool(p.get("iv_prefix", False))
         b = _read(data, p, enc)
+        if prefix and not enc:
+            nonce, b = _BlockCipher._split_prefix(b, int(p.get("prefix_nonce_len", "8")))
+        else:
+            nonce = _iv_bytes(p["nonce"], p["nonce_fmt"], b"\x00" * 8)
         c = ChaCha20.new(key=key, nonce=nonce)
         out = c.encrypt(b) if enc else c.decrypt(b)
+        if prefix and enc:
+            out = nonce + out
         return _write(out, p, enc)
 
 
@@ -375,16 +422,24 @@ class Salsa20Op(Operation):
                       placeholder="0001020304050607", help=_ZERO_NOTE),
                 Param("nonce_fmt", "Nonce formatı", "choice", default="Hex",
                       choices=["Hex", "UTF-8", "Base64"]),
+                Param("iv_prefix", _PREFIX_LABEL, "bool", default=False,
+                      help=_PREFIX_HELP + " Salsa20: 8 bayt."),
                 _in(), OUT]
 
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
-        nonce = _iv_bytes(p["nonce"], p["nonce_fmt"], b"\x00" * 8)
         enc = p["direction"] == "Encrypt"
+        prefix = bool(p.get("iv_prefix", False))
         b = _read(data, p, enc)
+        if prefix and not enc:
+            nonce, b = _BlockCipher._split_prefix(b, 8)
+        else:
+            nonce = _iv_bytes(p["nonce"], p["nonce_fmt"], b"\x00" * 8)
         c = Salsa20.new(key=key, nonce=nonce)
         out = c.encrypt(b) if enc else c.decrypt(b)
+        if prefix and enc:
+            out = nonce + out
         return _write(out, p, enc)
 
 

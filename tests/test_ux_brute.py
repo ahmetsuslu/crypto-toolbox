@@ -858,11 +858,14 @@ class BruteWindowTest(unittest.TestCase):
 
     def test_family_selection_persists_across_close_and_reopen(self):
         from gui.brute import FAMILIES_KEY
+        from core.ops.analysis import family_default
         dlg = self._dialog()
         fam = list(dlg._fam_checks)
-        self.assertEqual(dlg.fam_toggle.text(), f"Algoritmalar {len(fam)}/{len(fam)}")
+        on = sum(family_default(f) for f in fam)       # v1.38: isteğe bağlı aileler kapalı
+        self.assertLess(on, len(fam))
+        self.assertEqual(dlg.fam_toggle.text(), f"Algoritmalar {on}/{len(fam)}")
         dlg._fam_checks[fam[2]].setChecked(False)
-        self.assertEqual(dlg.fam_toggle.text(), f"Algoritmalar {len(fam) - 1}/{len(fam)}")
+        self.assertEqual(dlg.fam_toggle.text(), f"Algoritmalar {on - 1}/{len(fam)}")
         dlg.close()
         stored = json.loads(_settings().value(FAMILIES_KEY))
         self.assertIs(stored[fam[2]], False)
@@ -877,7 +880,10 @@ class BruteWindowTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 _settings().setValue(FAMILIES_KEY, bad)
                 dlg = self._dialog()
-                self.assertTrue(all(cb.isChecked() for cb in dlg._fam_checks.values()))
+                # bozuk kayıt = varsayılanlar (v1.38: isteğe bağlı aileler kapalı, gerisi açık)
+                from core.ops.analysis import family_default
+                self.assertEqual({k: cb.isChecked() for k, cb in dlg._fam_checks.items()},
+                                 {k: family_default(k) for k in dlg._fam_checks})
 
     def test_geometry_survives_close_and_reopen(self):
         dlg = self._dialog()

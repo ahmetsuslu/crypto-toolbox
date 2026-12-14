@@ -145,6 +145,30 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 - **v1.37.0:** Yeni araç **Metin düzenleme → Konum seç (asal, Fibonacci…)**: sırası asal
   (2, 3, 5, 7, 11…), Fibonacci, kare ya da üçgen sayı olan karakterleri alır veya çıkarır
   (gerisi kalır). Sayım 1'den ya da 0'dan başlatılabilir; boşluklar istenirse sayılmaz.
+- **v1.38.0 — Tam Brute-Force kapsamı:** pencere artık açılınca kendiliğinden başlamaz
+  (ayarları gözden geçirip **▶ Başlat**'a basın). Algoritmalar 9'dan **13 aileye** çıktı ve
+  101 aracın Brute'a uygun olanlarının neredeyse hepsi denenir:
+  - **Kodlama çözücüleri:** URL, HTML varlıkları, Quoted-Printable, sıkıştırma açma,
+    Base36/62, Z85, ayraçsız sekizli, anahtarsız Polybius, Bacon (her iki sembol eşlemesi),
+    iki sembollü ikili (8/7/5 bit), EBCDIC harf blokları, önekli taban (0x/0b/0o), büyük
+    tamsayı (10/8 taban, iki bayt sırası), harf→rakam alfabeleri; Base32 dolgusuz, Base85
+    `<~ ~>`, `;` ayraçlı ondalık; metindeki **bütün** gömülü bloklar.
+  - **Kaydırmalı:** ROT47, Affine, Caesar'ın Base64/Hex veren diğer kaydırmaları.
+  - **Yeni — Transpozisyon:** Rail Fence, Scytale, ters çevirme, Süzme, Konum seç.
+  - **Yeni — Bayt işlemleri:** tek bayt XOR, ±mod 256, ROL/ROR, NOT.
+  - **Anahtarlı klasik:** Vigenère ters yönü (Variant Beaufort), harf dışı ayraçlı Gronsfeld,
+    anahtar kelimeden alfabe (yerine koyma), Bifid 5/7/10 periyotları ve anahtarsız Bifid,
+    Trifid, Hill, ADFGVX anahtarlı kare, Four-square anahtar ikilileri, her metinde sütun
+    transpozisyonu.
+  - **AES / OpenSSL / XOR:** CFB/OFB/CTR kipleri, "IV girdinin başında" (artık reçete olarak
+    da açılır), hex anahtar; OpenSSL aes-128/192 ve sha1/sha512; hex bayt XOR anahtarı.
+  - **İsteğe bağlı (varsayılan kapalı):** eski blok şifreler (DES/3DES/Blowfish/CAST5) ve
+    akış şifreleri (RC4/ChaCha20/Salsa20).
+
+  Taramalı adımlar yalnız en iyi 2 sonucu, ağır varyantlar yalnız sizin anahtarlarınızla
+  denenir; tarama tahminleri anahtar havuzuna girmez. Ölçümde tek-iki adımlı zincirler yine
+  anında, üç adımlı bir zincir 7 yerine 10 saniyede bulundu. Yeni araç seçenekleri: **Bacon** sembolleri,
+  blok/akış şifrelerinde **IV/nonce girdinin başında**. Magic (otomatik analiz) değişmedi.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

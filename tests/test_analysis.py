@@ -671,7 +671,12 @@ class BruteStopTest(unittest.TestCase):
 class BruteShiftChainTest(unittest.TestCase):
     """analiz-7: kaydırma çıktısının üzerine kaydırma-olmayan anahtarsız çözücüler uygulanır."""
 
-    KEYLESS = {n for n, _f in A.DECODERS} | {"Spiral kodlama"}
+    # v1.38: kodlama ailesinin ek anahtarsız adımları (URL, Polybius, Bacon…) da anahtarsızdır
+    from core.ops.brute_extra import KEYLESS_TOOL_NAMES
+    KEYLESS = {n for n, _f in A.DECODERS} | {"Spiral kodlama"} | set(KEYLESS_TOOL_NAMES)
+    #: v1.36'daki dokuz aile (v1.38 Transpozisyon/Bayt aileleri kendi testlerinde)
+    OLD = ("encoding", "shifts", "spiral", "classical", "straddling", "xor", "aes", "openssl",
+           "embedded")
 
     def test_rot13_then_base64(self):
         enc = rot13(b64(SECRET))
@@ -691,7 +696,8 @@ class BruteShiftChainTest(unittest.TestCase):
         self.assertEqual(chain_of(res, SECRET), ["Base64", "ROT13"])
 
     def test_only_keyless_non_shift_steps_follow_a_shift(self):
-        res = unified_brute(rot13(b64(SECRET)), ["lemon", "orange"], depth=3, max_nodes=40000)
+        res = unified_brute(rot13(b64(SECRET)), ["lemon", "orange"], depth=3, max_nodes=40000,
+                            enabled=only(*self.OLD))
         seen_after_shift = set()
         for which in ("ranked", "other"):
             for _sc, steps in res[which]:
@@ -711,6 +717,13 @@ class BruteShiftChainTest(unittest.TestCase):
         self.assertGreaterEqual(_english_score(plain), 0.6)
         res = unified_brute(rot13(y), ["n", "lemon"], depth=2, enabled=only("shifts", "classical"))
         self.assertIn(plain, finals(res))
+
+    def test_keyless_tool_names_are_registered(self):
+        from core.ops import build_registry
+        reg = build_registry()
+        for n in self.KEYLESS:
+            with self.subTest(n=n):
+                self.assertIsNotNone(reg.get(n))
 
     def test_shift_chain_does_not_depend_on_key_order(self):
         # caesar21 = Vigenère('i') ∘ ROT13 → çözüm: Vigenère[i] → ROT13 → Base64 (3 adım).
@@ -1291,7 +1304,9 @@ class StepSpecsTest(unittest.TestCase):
         self.assertEqual(step[3]["values"]["password"], hashlib.sha256(b"LEMON").hexdigest())
 
     @unittest.skipUnless(_HAVE_CRYPTO, "pycryptodome yok")
-    def test_iv_prefixed_aes_step_has_no_spec(self):
+    def test_iv_prefixed_aes_step_has_a_spec(self):
+        # v1.38: AES aracının 'IV/nonce girdinin başında' seçeneğiyle bu adım artık TEK araç
+        # adımıdır (önceden kayıtsızdı)
         from Crypto.Cipher import AES as _AES
         from Crypto.Util.Padding import pad as _pad
         key = hashlib.sha256(b"LEMON").digest()
@@ -1301,7 +1316,9 @@ class StepSpecsTest(unittest.TestCase):
                             enabled=only("aes"), specs=True)
         step = next(st for _sc, st in res["ranked"] if st[-1][2] == PANGRAM)[-1]
         self.assertIn("IV=ön16", step[1])
-        self.assertEqual(len(step), 3)          # tek araç adımıyla ifade edilemez
+        self.assertEqual(len(step), 4)
+        self.assertEqual(step[3]["op"], "AES")
+        self.assertIs(step[3]["values"]["iv_prefix"], True)
         self.check_all(res)
 
     def test_xor_byte_form_specs_are_verified(self):

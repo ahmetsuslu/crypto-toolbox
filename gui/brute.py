@@ -135,6 +135,10 @@ class BruteWorker(QThread):
 
     def __init__(self, text, keys, depth=4, enabled=None, parent=None, combos=None):
         super().__init__(parent)
+        # Magic ile aynı: tembel modül tablolarını (çözücü/ucuz/uç adım araçları) ANA iş
+        # parçacığında kur — Magic ile Brute aynı anda ilk kez doldurmaya çalışmasın
+        from .magic_worker import _warm_up
+        _warm_up()
         self.text = text
         self.keys = keys
         self.depth = depth
@@ -206,7 +210,7 @@ class BruteForceDialog(ToolWindow):
         self.target.setToolTip(cell_text(text or ""))
         top.addWidget(self.target)
         top.addStretch(1)
-        from core.ops.analysis import BRUTE_FAMILIES
+        from core.ops.analysis import BRUTE_FAMILIES, family_default
         self.fam_toggle = _toggle("")
         self.fam_toggle.setToolTip("Denenecek algoritma aileleri (seçim kalıcıdır; arama sürerken kilitli)")
         top.addWidget(self.fam_toggle)
@@ -224,7 +228,8 @@ class BruteForceDialog(ToolWindow):
         self._fam_checks = {}
         for i, (fkey, label) in enumerate(BRUTE_FAMILIES):
             cb = QCheckBox(label)
-            cb.setChecked(saved.get(fkey, True))
+            # kayıtsız aile (ör. v1.38'de eklenenler): varsayılanı — isteğe bağlılar kapalı
+            cb.setChecked(saved.get(fkey, family_default(fkey)))
             cb.toggled.connect(self._families_changed)
             self._fam_checks[fkey] = cb
             sg.addWidget(cb, i // 2, i % 2)

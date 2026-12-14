@@ -1086,5 +1086,42 @@ class DecompressBase36Base62Test(unittest.TestCase):
             b62.run("ab-c", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
 
 
+class BaconSymbolsTest(unittest.TestCase):
+    """Bacon: A/B sembolleri seçilebilir; eski kayıt (anahtar yok) aynı davranır."""
+
+    def test_defaults_unchanged(self):
+        op = enc.BaconOp()
+        self.assertEqual(op.run("Hi", {"direction": "Encode"}), "AABBB ABAAA")
+        self.assertEqual(op.run("aabbb x abaaa", {"direction": "Decode"}), "HI")
+        self.assertEqual(op.run("Hi", {"direction": "Encode", "a_sym": "A", "b_sym": "B"}),
+                         "AABBB ABAAA")
+        prms = {prm.name: prm for prm in op.params()}
+        self.assertEqual((prms["a_sym"].label, prms["a_sym"].default), ("A sembolü", "A"))
+        self.assertEqual((prms["b_sym"].label, prms["b_sym"].default), ("B sembolü", "B"))
+
+    def test_custom_symbols_round_trip(self):
+        op = enc.BaconOp()
+        p = {"direction": "Encode", "a_sym": "0", "b_sym": "1"}
+        self.assertEqual(op.run("Hi", p), "00111 01000")
+        self.assertEqual(op.run("00111-01000", dict(p, direction="Decode")), "HI")
+        # büyük/küçük harf duyarsız
+        q = {"direction": "Decode", "a_sym": "x", "b_sym": "Y"}
+        self.assertEqual(op.run("xxYYY XyXXX", q), "HI")
+
+    def test_swapped_symbols(self):
+        op = enc.BaconOp()
+        # A↔B takası: AABBB (H) → BBAAA olarak okunur = 24 = Y
+        self.assertEqual(op.run("AABBB", {"direction": "Decode", "a_sym": "B", "b_sym": "A"}), "Y")
+        self.assertEqual(op.run("Hi", {"direction": "Encode", "a_sym": "B", "b_sym": "A"}),
+                         "BBAAA BABBB")
+
+    def test_bad_symbols(self):
+        op = enc.BaconOp()
+        for a, b in [("", "B"), ("A", ""), ("AB", "C"), ("A", "a"), ("x", "x")]:
+            for d in ("Encode", "Decode"):
+                with self.subTest(a=a, b=b, d=d), self.assertRaises(ValueError):
+                    op.run("AABBB", {"direction": d, "a_sym": a, "b_sym": b})
+
+
 if __name__ == "__main__":
     unittest.main()

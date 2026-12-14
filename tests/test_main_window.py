@@ -2205,7 +2205,8 @@ class BruteKeyCountTest(_Base):
     def test_no_keys_counts_zero(self):
         keys, msg = self.open_brute()
         self.assertEqual(keys, [""], "anahtarsız deneme pencereye yine gider")
-        self.assertEqual(msg, "Tam Brute-Force başladı · 0 anahtar adayı · 4 derinlik")
+        self.assertEqual(msg, "Tam Brute-Force penceresi açıldı · 0 anahtar adayı · "
+                              "ayarları gözden geçirip ▶ Başlat'a basın")
 
     def test_pinboard_items_are_counted_without_the_blank_key(self):
         for t in ("K1", "K2", "K3"):

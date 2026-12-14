@@ -327,7 +327,7 @@ def _oct_decode(s):
 
 
 def _dec_decode(s):
-    toks = re.split(r"[\s,]+", s.strip())
+    toks = re.split(r"[\s,;]+", s.strip())     # v1.38: ';' ayracı da (DecimalOp gibi)
     vals = [int(t) for t in toks if t]
     if not vals or any(not 0 <= v < 256 for v in vals):
         raise ValueError
@@ -414,7 +414,9 @@ def _dec_b32(t):
     c = re.sub(r"\s", "", t).upper()
     if not c or not re.fullmatch(r"[A-Z2-7]+={0,6}", c):
         raise ValueError
-    return decode_lossless(base64.b32decode(c))
+    core = c.rstrip("=")
+    # v1.38: dolgusu eksik/fazla Base32 de (Base32Op gibi 8'in katına tamamlanır)
+    return decode_lossless(base64.b32decode(core + "=" * ((8 - len(core) % 8) % 8)))
 
 
 def _dec_hex(t):
@@ -432,7 +434,11 @@ def _dec_b58(t):
 
 
 def _dec_a85(t):
-    return decode_lossless(base64.a85decode(re.sub(r"\s", "", t)))
+    c = re.sub(r"\s", "", t)
+    # v1.38: Adobe sarmalı (<~ … ~>) da (Ascii85Op gibi)
+    if c.startswith("<~") and c.endswith("~>"):
+        return decode_lossless(base64.a85decode(c, adobe=True))
+    return decode_lossless(base64.a85decode(c))
 
 
 def _dec_b85(t):
@@ -621,7 +627,7 @@ def _zip_mode(raw):
     return "deflate (ham)"
 
 
-def _magic_cheap(text):
+def _magic_cheap(text, max_int_len=None):
     """Bir metne uygulanabilen ek ucuz adımlar: [(araç adı, parametre metni, çıktı, kayıt)].
 
     Kayıt = (araç, parametreler, True): araç bu parametrelerle metnin KENDİSİNE uygulandı, yani
@@ -665,7 +671,9 @@ def _magic_cheap(text):
     if st[:1] == "=" and st[-1:] != "=" and any(f == "Base64" for f, _b in _byte_forms(st[::-1])):
         add("rev", "birim=Karakter", {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
     t = text.strip()
-    if len(t) >= 4 and t == text:
+    # max_int_len (Tam Brute-Force): Base36/62 çözümü uzunlukta karesel ve kesilemez — uzun
+    # metinde atlanır (Magic: sınırsız, eski davranış)
+    if len(t) >= 4 and t == text and (max_int_len is None or len(t) <= max_int_len):
         chars = set(t)
         if (t == t.lower() or t == t.upper()) and set(t.lower()) <= _B36_SET:
             add("b36", "—", {"direction": "Decode", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
@@ -782,10 +790,13 @@ def _rail_prefix(text, rails, offset, m):
     return "".join(out)
 
 
-def _magic_leaf(text, k, poll=None):
+def _magic_leaf(text, k, poll=None, which=None):
     """Bir metne uygulanan uç adımlar: [(araç adı, parametre metni, çıktı, kayıt, permütasyon mu)].
 
-    Her aile en iyi k varyantı verir (ön eleme ucuz istatistikle, son seçim anlam puanıyla)."""
+    Her aile en iyi k varyantı verir (ön eleme ucuz istatistikle, son seçim anlam puanıyla).
+    which: denenecek aileler ({"rev", "rail", "scy", "spi", "aff", "xor", "bin"}; None = hepsi —
+    Magic). Tam Brute-Force aileleri bunu alt kümelerle çağırır (bkz. brute_extra)."""
+    W = (lambda f: True) if which is None else (lambda f: f in which)
     from .scoring import meaning, quad_avg
     ops = _leaf_ops()
     out = []
@@ -814,16 +825,16 @@ def _magic_leaf(text, k, poll=None):
             out.append((ops[key].name, label, r, (ops[key], kw, key != "xor"), perm))
 
     n = len(text)
-    perm_ok = _permutation_like(text)
+    perm_ok = (W("rev") or W("rail") or W("scy") or W("spi")) and _permutation_like(text)
     if perm_ok:
-        r = run("rev", {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"})
+        r = run("rev", {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}) if W("rev") else None
         if r is not None:
             out.append((ops["rev"].name, "birim=Karakter", r,
                         (ops["rev"], {"unit": "Karakter", "in_fmt": "UTF-8", "out_fmt": "UTF-8"}, True), True))
         # Rail Fence: ray × kaydırma; ön eleme çözümün ilk 200 karakterinin dörtlü ortalamasıyla
         # (tam çözüm yalnız en iyi adaylara yapılır)
         rails = []
-        for rr in range(2, min(_LEAF_MAX_RAILS, n // 2) + 1):
+        for rr in range(2, min(_LEAF_MAX_RAILS, n // 2) + 1 if W("rail") else 2):
             if poll is not None and poll():
                 break
             for off in range(0, 2 * rr - 2):
@@ -832,13 +843,13 @@ def _magic_leaf(text, k, poll=None):
                               f"ray={rr}, kaydırma={off}", kw, "rail"))
         best_k(rails, True)
         cols = []
-        for c in range(2, min(_LEAF_MAX_COLS, n // 2) + 1):
+        for c in range(2, min(_LEAF_MAX_COLS, n // 2) + 1 if W("scy") else 2):
             kw = {"direction": "Decode", "cols": c}
             r = run("scy", kw)
             if r is not None:
                 cols.append((quad_avg(r) or -99.0, f"sütun={c}", kw, "scy"))
         best_k(cols, True)
-        if n >= 4:
+        if n >= 4 and W("spi"):
             root = max(1, int(round(math.sqrt(n))))
             spins = []
             for spin in ("Saat yönü (⟳)", "Saat tersi (⟲)"):
@@ -850,7 +861,7 @@ def _magic_leaf(text, k, poll=None):
             best_k(spins, True)
     # Affine: 311 anahtar ki-kare ile (yalnız harf metninde; denetim ve sayım örnekle)
     smp = _caesar_sample(text)
-    if _alpha_ok(smp):
+    if W("aff") and _alpha_ok(smp):
         letters = [c for c in smp.lower() if "a" <= c <= "z"]
         if len(letters) >= 12:
             from math import gcd
@@ -870,7 +881,8 @@ def _magic_leaf(text, k, poll=None):
             best_k(ranked, False)
     # Tek bayt XOR: her bayt yorumunda histogramla en iyi k anahtar; çıktı hızlı tablo
     # çevirisiyle üretilir, araç kaydı adaylar kesinleşince doğrulanır (_resolve_specs)
-    forms = [(fmt, body) for fmt, body in _byte_forms(text)] + [("UTF-8", text)]
+    forms = ([(fmt, body) for fmt, body in _byte_forms(text)] + [("UTF-8", text)]
+             if W("xor") else [])
     xs = []
     for fmt, body in forms:
         if poll is not None and poll():
@@ -891,7 +903,7 @@ def _magic_leaf(text, k, poll=None):
     for _m, label, kw, r in xs[:k]:
         out.append((ops["xor"].name, label, r, (ops["xor"], kw, False), False))
     # İkili dizi → metin (tam iki simgeli metin)
-    if len(set(re.sub(r"\s", "", text))) == 2:
+    if W("bin") and len(set(re.sub(r"\s", "", text))) == 2:
         try:
             cands = ops["bin"].candidates(text, {})
         except Exception:
@@ -1956,6 +1968,9 @@ BRUTE_FAMILIES = [
     ("openssl", "OpenSSL AES (sha256hex/ham parola; md5, sha256, PBKDF2)"),
     ("embedded", "Gömülü bloklar (bilinen biçim)"),
 ]
+# v1.38: Transpozisyon, Bayt işlemleri ve isteğe bağlı (varsayılan kapalı) iki aile
+from .brute_extra import EXTRA_FAMILIES as _EXTRA_FAMILIES, family_default  # noqa: E402
+BRUTE_FAMILIES += _EXTRA_FAMILIES
 
 
 #: `other` listesinin (İngilizce eşiğini geçemeyen ama okunur çıktılar) bellek üst sınırı.
@@ -2018,6 +2033,7 @@ class _KeyedCtx:
         self.on = on if on is not None else (lambda _k: True)
         self.have_aes = _HAVE
         self.osl = osl
+        self.aes_ivp = AESOp is not None and any(p.name == "iv_prefix" for p in AESOp().params())
         self.vig, self.bea, self.aut, self.gro = VigenereOp(), BeaufortOp(), AutokeyOp(), GronsfeldOp()
         self.aes = AESOp() if AESOp is not None else None
         self.bif, self.pla, self.fsq = BifidOp(), PlayfairOp(), FourSquareOp()
@@ -2060,7 +2076,9 @@ def _keyed_candidates(text, key, ctx, families=None, forms=(), poll=None, origin
         on = ctx.on
         cls_full = on("classical")
         cls_light = cls_full
-        aes_iv = on("aes")
+        # v1.38: AES aracı 'IV girdinin başında' seçeneğini biliyorsa CBC/IV=ön16 kayıtlı olarak
+        # brute_extra'da denenir (kayıtsız eski yol çalışmaz; aynı sonuç kayıtsız kalmasın)
+        aes_iv = on("aes") and not ctx.aes_ivp
     else:
         def on(k):
             return k in families
@@ -2264,7 +2282,8 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     spec_cache = {}     # (araç, parametreler) → ortak kayıt sözlüğü (bkz. _spec_record)
 
     def on(k):
-        return EN.get(k, True)
+        # kayıtsız aile: varsayılanı (isteğe bağlı aileler kapalı; bkz. brute_extra)
+        return EN.get(k, family_default(k))
 
     def _e(m):
         if emit:
@@ -2334,9 +2353,9 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
     if on("shifts"):
         brute_keyless += [(n, _caesar_dec if f is _dec_caesar else f)
                           for n, f in DECODERS if n in _SHIFTS]
-    if on("embedded"):
-        brute_keyless.append((_BLOCK_NAME, _dec_block))
-    any_keyed = any(on(k) for k in ("classical", "straddling", "xor", "aes", "openssl"))
+    # v1.38: gömülü blokların HEPSİ ayrı çıktı olarak brute_extra.text_steps'te (eskiden ilki)
+    any_keyed = any(on(k) for k in ("classical", "straddling", "xor", "aes", "openssl",
+                                    "legacy_block", "stream"))
     def keyed_results(text, key, forms=(), poll=None):
         """Bir metne bir anahtarla uygulanabilecek tüm (seçili) anahtarlı şifreler
         (bkz. _keyed_candidates; brute'ta aile seçimi GUI onay kutularından gelir)."""
@@ -2402,23 +2421,31 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         key_pool += [kc for kc, _s, _l in combos]
     key_set = set(key_pool)
     n_combo = len(key_pool) - n_single     # birleşikler terfi sınırına (MAX_KEYS) sayılmaz
+    # v1.38 ek adımları: başlangıç anahtarları + birleşimleri "temel" sayılır (anahtar başına
+    # çoğaltan denemeler yalnız bunlarla; terfi edenler bugünkü kümeyle)
+    from .brute_extra import ExtraCtx, text_steps as _x_text, keyed_steps as _x_keyed
+    base_key_set = set(key_pool)
+    xctx = ExtraCtx(on, key_pool[:n_single])
     # yankı süzgeci birleşikleri saymaz: '1'+'2' → '12' gerçek metindeki '12'yi yankı sanmasın
     echo_keys = key_pool[:n_single]
     seen = {s}
-    # Yalnız kaydırmayla üretilmiş metinler. Kayıtları kendi turunda KISITLI genişletilir
+    # Yalnız KISITLI adımlarla (kaydırma; v1.38: transpozisyon, bayt işlemleri, büyük tamsayı)
+    # üretilmiş metinler. Kayıtları kendi turunda KISITLI genişletilir
     # (yalnız kaydırma-olmayan anahtarsız çözücüler); aynı metin sonradan kaydırma-olmayan bir
     # yoldan da çıkarsa kümeden düşer ve sonraki tur için ayrıca TAM genişletme kaydı alır.
     limited = set()
     # boş girdide denenecek bir şey yok (çözücüler '' üretip "uygulandı" sayılmasın)
-    frontier = [([], s, False)] if s else []  # (adımlar, metin, son adım kaydırma mı)
+    frontier = [([], s, None)] if s else []  # (adımlar, metin, son adımın kısıtlı grubu ya da None)
     sweep = []
     xor_on = on("xor")
     spiral_on = on("spiral")
     nxt, level_new, last = [], [], False
 
-    def visit(steps, name, params, out, is_shift=False, spec=None):
+    def visit(steps, name, params, out, grp=None, spec=None):
         """Yeni bir çıktıyı sonuçlara kaydeder; son tur değilse sonraki turun girdisi ve
-        anahtar adayı yapar. spec: adımın araç kaydı (bkz. _make_step; specs kapalıyken yok sayılır)."""
+        anahtar adayı yapar. grp: kısıtlı adım grubu ("shift", "trans", "bytes", "num") ya da
+        None (tam genişler). spec: adımın araç kaydı (bkz. _make_step; specs kapalıyken yok
+        sayılır)."""
         if not out:
             return
         if not specs:
@@ -2427,12 +2454,15 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
             # Önce kaydırmayla üretilmiş metin şimdi başka bir yoldan da çıktı → tam genişlet.
             # Kısıtlı kaydı yine de kendi turunda işlenir (atlanmaz): atlanırsa zincir bir tur
             # gecikir, son turda ise frontier sırasına (anahtar sırasına) göre hiç bulunmazdı.
-            if out in limited and not is_shift:
+            if out in limited and grp is None:
                 limited.discard(out)
                 if not last:
                     src = steps[-1][2] if steps else s
                     step = _make_step(name, params, out, spec, src, spec_cache)
-                    nxt.append((steps + [step], out, False))
+                    nxt.append((steps + [step], out, None))
+                    # v1.38: ilk kez tarama adımıyla (anahtar adayı olmadan) çıkmış olabilir;
+                    # tam bir adım ürettiğine göre anahtar adayı da olur
+                    level_new.append(out)
             return
         pr = _printable_ratio(out)
         if pr < 0.6:
@@ -2445,10 +2475,13 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         record(nsteps, out, pr)
         if last:
             return      # son tur: bir daha genişletilmeyecek / anahtar olmayacak → biriktirme
-        if is_shift:
+        if grp:
             limited.add(out)
-        level_new.append(out)
-        nxt.append((nsteps, out, is_shift))
+        if grp in (None, "shift"):
+            # anahtar adayı yalnız tam adım (ve eskiden olduğu gibi kaydırma) çıktısından: v1.38
+            # tarama tahminleri (transpozisyon, bayt, büyük tamsayı, ckey) havuzu şişirmesin
+            level_new.append(out)
+        nxt.append((nsteps, out, grp))
 
     if n_combo:
         _e(f"İpucu birleştirme: {n_single} anahtar → {n_combo} sıralı birleşik"
@@ -2461,12 +2494,12 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
         nxt = []
         level_new = []
         last = (level == levels - 1)
-        for steps, text, after_shift in frontier:
+        for steps, text, after_grp in frontier:
             root = (not steps)
             # kodlama çözücüleri (+ kaydırmalılar)
             for name, fn in brute_keyless:
                 is_shift = name in _SHIFTS
-                if after_shift and is_shift:
+                if after_grp == "shift" and is_shift:
                     continue    # kaydırma∘kaydırma denenmez
                 if halted():
                     break
@@ -2480,7 +2513,7 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     label = _labeled(name, params)
                     sweep.append((label, t2))
                     _e(f"   · {label}: {_pv70(t2)}")
-                visit(steps, name, params, t2, is_shift,
+                visit(steps, name, params, t2, "shift" if is_shift else None,
                       _decoder_spec(name, fn, text, t2) if (specs and t2) else None)
             if stop_reason != "done":
                 break
@@ -2494,24 +2527,45 @@ def unified_brute(s, base_keys, depth=4, time_budget=None, max_nodes=3_000_000,
                     visit(steps, nm, params, r, spec=spec)
             if stop_reason != "done":
                 break
-            if after_shift:
-                continue    # kaydırma çıktısına yalnız anahtarsız çözücüler uygulanır
+            # v1.38 ek anahtarsız adımlar (brute_extra): ucuz kapılı çözücüler, Affine/ROT47,
+            # transpozisyon ve bayt taramaları (en iyi k), gömülü blokların hepsi…
+            if not halted():
+                xpoll = interrupted if len(text) >= _SLOW_LEN else None
+                pname = steps[-1][0] if steps else None
+                for nm, params, r, spec, grp in _x_text(text, xctx, after_grp, xpoll,
+                                                        prev_name=pname):
+                    if after_grp and grp == after_grp:
+                        continue        # aynı tarama grubundan art arda iki adım denenmez
+                    nodes += 1
+                    if level == 0 and root:
+                        sweep.append((f"{nm} [{params}]", r))
+                        _e(f"   · {nm} [{params}]: {_pv70(r)}")
+                    visit(steps, nm, params, r, grp, spec)
+                    if halted():
+                        break
+            if stop_reason != "done":
+                break
+            if after_grp:
+                continue    # kısıtlı adım çıktısına yalnız anahtarsız çözücüler uygulanır
             # anahtarlı şifreler — havuzdaki her anahtarla (seçiliyse)
-            forms = _byte_forms(text) if (xor_on and key_pool) else ()
+            forms = _byte_forms(text) if key_pool else ()
             poll = interrupted if len(text) >= _SLOW_LEN else None
             for key in (key_pool if any_keyed else ()):
                 if halted():
                     break
                 if key == text:   # dejenere: Vigenère(T, key=T)=AAAA vb. — atla
                     continue
-                for nm, params, r, spec in keyed_results(text, key, forms, poll):
+                for nm, params, r, spec, kgrp in itertools.chain(
+                        ((*q, None) for q in keyed_results(text, key, forms, poll)),
+                        _x_keyed(text, key, xctx, key in base_key_set, forms, poll,
+                                 steps[-1][0] if steps else None)):
                     if poll is not None and poll():
                         break       # uzun metin: sonuçların skorlanması arasında da yokla
                     nodes += 1
                     if level == 0 and root:
                         sweep.append((f"{nm} [{params}]", r))
                         _e(f"   · {nm} [{params}]: {_pv70(r)}")
-                    visit(steps, nm, params, r, spec=spec)
+                    visit(steps, nm, params, r, kgrp, spec=spec)
             if stop_reason != "done":
                 break
         # Bu turun çıktıları → sonraki turda anahtar adayı (son turda biriktirilmez)

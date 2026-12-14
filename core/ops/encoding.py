@@ -609,12 +609,33 @@ class BaconOp(Operation):
     category = "Kodlama"
 
     def params(self):
-        return [DIR]
+        return [DIR,
+                Param("a_sym", "A sembolü", "text", default="A",
+                      help="Tablodaki 'A' yerine kullanılan tek karakter (büyük/küçük harf duyarsız)."),
+                Param("b_sym", "B sembolü", "text", default="B",
+                      help="Tablodaki 'B' yerine kullanılan tek karakter (büyük/küçük harf duyarsız).")]
+
+    @staticmethod
+    def _symbols(p):
+        a, b = p.get("a_sym", "A"), p.get("b_sym", "B")
+        a = "" if a is None else str(a)
+        b = "" if b is None else str(b)
+        if len(a) != 1 or len(b) != 1:
+            raise ValueError("Bacon: A ve B sembolü tek karakter olmalı "
+                             f"(verilen: {a!r}, {b!r})")
+        if a.upper() == b.upper():
+            raise ValueError(f"Bacon: A ve B sembolü farklı olmalı (ikisi de {a!r})")
+        return a, b
 
     def run(self, data, p):
+        a, b = self._symbols(p)
         if p["direction"] == "Encode":
-            return " ".join(_BACON.get(ch.upper(), "") for ch in data if ch.isalpha())
-        letters = "".join(ch for ch in data.upper() if ch in "AB")
+            tr = {"A": a, "B": b}
+            return " ".join("".join(tr[s] for s in _BACON.get(ch.upper(), ""))
+                            for ch in data if ch.isalpha())
+        au, bu = a.upper(), b.upper()
+        letters = "".join("A" if u == au else "B" for u in (ch.upper() for ch in data)
+                          if u == au or u == bu)
         return "".join(_BACON_REV.get(letters[i:i + 5], "?") for i in range(0, len(letters), 5))
 
 

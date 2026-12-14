@@ -223,7 +223,7 @@ class ConditionDeclarationsTest(unittest.TestCase):
                          ["mode", "zero", "one", "bits", "order", "reverse_all", "matrix", "cols",
                           "encoding", "pad"])
         self.assertEqual([p.name for p in AESOp().params()],
-                         ["direction", "key", "key_fmt", "mode", "iv", "iv_fmt", "padding",
+                         ["direction", "key", "key_fmt", "mode", "iv", "iv_fmt", "iv_prefix", "padding",
                           "strict_pad", "in_fmt", "out_fmt"])
         self.assertIs(_params(AESOp())["strict_pad"].default, True)
 

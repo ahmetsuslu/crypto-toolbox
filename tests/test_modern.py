@@ -764,5 +764,125 @@ class FieldConditionTest(unittest.TestCase):
         ctr = dict(base, mode="CTR", iv=NIST_IV)
         self.assertEqual(op.run(NIST_PT, dict(ctr, padding=True)), op.run(NIST_PT, dict(ctr, padding=False)))
 
+
+class IVPrefixTest(unittest.TestCase):
+    """'IV/nonce girdinin başında' (iv_prefix): eski kayıtlar aynı, açıkken gidiş-dönüş."""
+
+    BLOCK_KEYS = {AESOp: "000102030405060708090a0b0c0d0e0f", DESOp: "0123456789abcdef",
+                  DES3Op: "0123456789abcdef1122334455667788aabbccddeeff0011",
+                  BlowfishOp: "0123456789abcdef", CAST5Op: "0123456789abcdef"}
+
+    def base(self, cls, mode, **over):
+        blk = cls._block
+        p = {"direction": "Encrypt", "key": self.BLOCK_KEYS[cls], "key_fmt": "Hex", "mode": mode,
+             "iv": "a1" * blk, "iv_fmt": "Hex", "padding": True, "in_fmt": "UTF-8", "out_fmt": "Hex"}
+        p.update(over)
+        return p
+
+    def test_param_declared(self):
+        for cls in BLOCK_OPS + [ChaCha20Op, Salsa20Op]:
+            prm = param(cls(), "iv_prefix")
+            self.assertEqual((prm.ptype, prm.label, prm.default),
+                             ("bool", "IV/nonce girdinin başında", False), cls.name)
+        prm = param(ChaCha20Op(), "prefix_nonce_len")
+        self.assertEqual((prm.default, prm.choices), ("8", ["8", "12"]))
+
+    def test_aes_known_vectors_without_key_and_with_false(self):
+        # NIST SP800-38A F.2.1 / F.5.1 (CBC, CTR) — eski sözlük (anahtar yok) ve False aynı
+        cbc = "7649abac8119b246cee98e9b12e9197d"
+        ctr = "874d6191b620e3261bef6864990db6ce"
+        ctr_iv = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+        self.assertEqual(AESOp().run(NIST_PT, aes()), cbc)
+        self.assertEqual(AESOp().run(NIST_PT, aes(iv_prefix=False)), cbc)
+        self.assertEqual(AESOp().run(NIST_PT, aes(mode="CTR", iv=ctr_iv)), ctr)
+        self.assertEqual(AESOp().run(NIST_PT, aes(mode="CTR", iv=ctr_iv, iv_prefix=False)), ctr)
+        self.assertEqual(AESOp().run(cbc, aes(direction="Decrypt")), NIST_PT)
+
+    def test_encrypt_prepends_iv_and_decrypt_matches_known_vector(self):
+        out = AESOp().run(NIST_PT, aes(iv_prefix=True))
+        self.assertEqual(out, NIST_IV + "7649abac8119b246cee98e9b12e9197d")
+        # Çözmede IV alanı yok sayılır (bozuk olsa bile)
+        self.assertEqual(AESOp().run(out, aes(direction="Decrypt", iv_prefix=True, iv="zz")), NIST_PT)
+
+    def test_block_round_trips_all_modes(self):
+        for cls in BLOCK_OPS:
+            for mode in cls._modes:
+                with self.subTest(op=cls.name, mode=mode):
+                    p = self.base(cls, mode, iv_prefix=True)
+                    if mode == "GCM":
+                        p["iv"] = "b2" * 12
+                    ct = cls().run("generic test message", p)
+                    dec = dict(p, direction="Decrypt", in_fmt="Hex", out_fmt="UTF-8",
+                               iv="00" * cls._block)
+                    self.assertEqual(cls().run(ct, dec), "generic test message")
+                    plain = cls().run("generic test message", dict(p, iv_prefix=False))
+                    if mode == "ECB":
+                        self.assertEqual(ct, plain)          # ECB: seçenek etkisiz
+                    else:
+                        n = 12 if mode == "GCM" else cls._block
+                        self.assertEqual(ct, p["iv"] + plain)
+                        self.assertEqual(len(bytes.fromhex(ct)), n + len(bytes.fromhex(plain)))
+
+    def test_old_param_dicts_identical(self):
+        for cls in BLOCK_OPS:
+            for mode in cls._modes:
+                with self.subTest(op=cls.name, mode=mode):
+                    p = self.base(cls, mode)
+                    if mode == "GCM":
+                        p["iv"] = "b2" * 12
+                    old = cls().run("same", p)
+                    self.assertEqual(old, cls().run("same", dict(p, iv_prefix=False)))
+                    # pycryptodome ile bağımsız hesap (CBC)
+                    if mode == "CBC":
+                        from Crypto.Util.Padding import pad
+                        ref = cls._mod.new(bytes.fromhex(p["key"]), cls._mod.MODE_CBC,
+                                           bytes.fromhex(p["iv"])).encrypt(pad(b"same", cls._block))
+                        self.assertEqual(old, ref.hex())
+
+    def test_decrypt_too_short_for_prefix(self):
+        with self.assertRaises(ValueError):
+            AESOp().run("00112233", aes(direction="Decrypt", iv_prefix=True, mode="CTR"))
+
+    def test_stream_known_vectors_unchanged(self):
+        key = "00" * 32
+        nonce = "00" * 8
+        p = {"direction": "Encrypt", "key": key, "key_fmt": "Hex", "nonce": nonce, "nonce_fmt": "Hex",
+             "in_fmt": "Hex", "out_fmt": "Hex"}
+        # ChaCha20 (8 baytlık nonce, sıfır anahtar) anahtar akışının ilk 16 baytı
+        self.assertEqual(ChaCha20Op().run("00" * 16, p), "76b8e0ada0f13d90405d6ae55386bd28")
+        self.assertEqual(ChaCha20Op().run("00" * 16, dict(p, iv_prefix=False)),
+                         "76b8e0ada0f13d90405d6ae55386bd28")
+        from Crypto.Cipher import Salsa20
+        ref = Salsa20.new(key=bytes(32), nonce=bytes(8)).encrypt(bytes(16)).hex()
+        self.assertEqual(Salsa20Op().run("00" * 16, p), ref)
+        self.assertEqual(Salsa20Op().run("00" * 16, dict(p, iv_prefix=False)), ref)
+
+    def test_stream_round_trips(self):
+        key = "gizli-anahtar-32-bayt-uzunlukta!"
+        cases = [(ChaCha20Op, "0102030405060708", {}),
+                 (ChaCha20Op, "0102030405060708090a0b0c", {"prefix_nonce_len": "12"}),
+                 (Salsa20Op, "0102030405060708", {})]
+        for cls, nonce, extra in cases:
+            with self.subTest(op=cls.name, nonce=nonce):
+                p = {"direction": "Encrypt", "key": key, "key_fmt": "UTF-8", "nonce": nonce,
+                     "nonce_fmt": "Hex", "in_fmt": "UTF-8", "out_fmt": "Base64", "iv_prefix": True}
+                p.update(extra)
+                ct = cls().run("generic stream text", p)
+                raw = base64.b64decode(ct)
+                self.assertEqual(raw[:len(nonce) // 2].hex(), nonce)
+                plain = base64.b64decode(cls().run("generic stream text", dict(p, iv_prefix=False)))
+                self.assertEqual(raw[len(nonce) // 2:], plain)
+                dec = dict(p, direction="Decrypt", in_fmt="Base64", out_fmt="UTF-8", nonce="")
+                self.assertEqual(cls().run(ct, dec), "generic stream text")
+
+    def test_chacha_wrong_prefix_len_does_not_round_trip(self):
+        p = {"direction": "Encrypt", "key": "gizli-anahtar-32-bayt-uzunlukta!", "key_fmt": "UTF-8",
+             "nonce": "0102030405060708090a0b0c", "nonce_fmt": "Hex", "in_fmt": "UTF-8",
+             "out_fmt": "Hex", "iv_prefix": True}
+        ct = ChaCha20Op().run("abc", p)
+        dec = dict(p, direction="Decrypt", in_fmt="Hex", out_fmt="Hex")   # varsayılan 8
+        self.assertNotEqual(ChaCha20Op().run(ct, dec), "616263")
+
+
 if __name__ == "__main__":
     unittest.main()
