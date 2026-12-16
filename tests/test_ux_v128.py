@@ -517,12 +517,12 @@ class SectionStripTest(_Base):
         self.assertEqual(w.in_bar.actions(), [w.act_goto_src, w.act_upper, w.act_lower,
                                               w.act_strip_ws, w.act_pin_in, w.act_clear])
         self.assertEqual(w.out_bar.actions(), [w.act_swap, w.act_pin_out, w.act_copy, w.act_find,
-                                               w.act_wrap, w.act_clear_out])
+                                               w.act_check_balance, w.act_wrap, w.act_clear_out])
         self.assertEqual(w.param_box.header.toolbar.actions(), [w.act_reset_params, w.act_spiral])
         self.assertEqual([w.in_bar.widgetForAction(a).text() for a in w.in_bar.actions()[1:]],
                          ["BÜYÜK", "küçük", "Boşlukları sil", "Pano'ya", "Girdiyi temizle"])
         self.assertEqual([w.out_bar.widgetForAction(a).text() for a in w.out_bar.actions()],
-                         ["Girdiye taşı", "Pano'ya", "Kopyala", "Ara", "Satır kaydır",
+                         ["Girdiye taşı", "Pano'ya", "Kopyala", "Ara", "Bakiye", "Satır kaydır",
                           "Çıktıyı temizle"])
         self.assertIsInstance(w.in_stats, StatsLabel)
         self.assertIs(w.in_stats, w.in_box.header.stats)

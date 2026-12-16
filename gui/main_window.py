@@ -971,6 +971,7 @@ class MainWindow(QMainWindow):
         self._spiral_dlg = None
         self._brute_dlg = None
         self._vanity_dlg = None
+        self._balance_dlg = None
         self._input_sensitive = False   # girdi vanity özel anahtarı taşıyor → ayarlara yazma
         self._stale = False           # çıktı girdiden eski ("güncel değil" rozeti)
         # Girdi YAZIMI sırasında reçeteyi her tuşta değil, yazım durunca bir kez çalıştır
@@ -1073,6 +1074,9 @@ class MainWindow(QMainWindow):
         self.act_vanity = act("₿ Özel adres üret (vanity)", self._open_vanity,
                               "Belirli bir önekle başlayan (ör. 1GSMG…) Bitcoin adresi arar; "
                               "ayrı pencerede, ilerleme ve Durdur ile")
+        self.act_balance = act("₿ Adres bakiyesi…", self._open_balance,
+                               "Adreslerin (ya da WIF/özel anahtardan türetilenlerin) bakiyesini "
+                               "dış blok gezgininden sorgular")
         self.act_find_tool = act("Araç ara", self._focus_tool_search,
                                  "Araç listesinin arama kutusuna geçer", "Ctrl+K")
         self.act_focus_key = act("Genel anahtar alanı", self._focus_global_key,
@@ -1119,6 +1123,10 @@ class MainWindow(QMainWindow):
                             "yatay kaydırılır", checkable=True)
         self.act_wrap.setChecked(True)
         self.act_wrap.toggled.connect(self._set_wrap)
+        self.act_check_balance = act("₿ Bakiye sorgula", self._check_output_balance,
+                                     "Çıktıdaki Bitcoin adreslerinin bakiyesini sorgular "
+                                     "(Adres bakiyesi penceresi; adresler dış gezgine gönderilir)",
+                                     short="Bakiye")
         self.act_clear_out = act("Çıktıyı temizle", self._clear_output,
                                  "Çıktı kutusunu temizler (girdiye ve reçeteye dokunmaz)")
         # --- Reçete (Del ve Alt+Yukarı/Aşağı yalnız reçete ağacında: _build_ui)
@@ -1323,7 +1331,7 @@ class MainWindow(QMainWindow):
         self.out_bar = out_box.header.toolbar
         self.out_bar.setObjectName("outputToolbar")
         out_box.header.add_actions([self.act_swap, self.act_pin_out, self.act_copy, self.act_find,
-                                    self.act_wrap, self.act_clear_out])
+                                    self.act_check_balance, self.act_wrap, self.act_clear_out])
         # Eski adlar korunur: şeritteki düğmeler (.click / .isEnabled / .setEnabled)
         self.swap_btn = self.out_bar.widgetForAction(self.act_swap)
         self.pin_out_btn = self.out_bar.widgetForAction(self.act_pin_out)
@@ -1808,7 +1816,7 @@ class MainWindow(QMainWindow):
             return m
 
         self.tool_menu = menu("Araç", [
-            self.act_run, self.act_live, self.act_brute, self.act_vanity, None,
+            self.act_run, self.act_live, self.act_brute, self.act_vanity, self.act_balance, None,
             self.act_add_step, None,
             self.act_find_tool, self.act_focus_key, None, self.act_reset_params, self.act_spiral])
         self.edit_menu = menu("Düzen", [
@@ -3200,6 +3208,47 @@ class MainWindow(QMainWindow):
         dlg.destroyed.connect(lambda *_a: setattr(self, "_vanity_dlg", None))
         self._vanity_dlg = dlg
         dlg.show()
+
+    def _open_balance(self, prefill=""):
+        """Adres bakiyesi penceresini açar (tekil; varsa öne getirir, verilen metni ekler)."""
+        from .balance import BalanceDialog
+        dlg = self._balance_dlg
+        if dlg is not None:
+            try:
+                if prefill:
+                    cur = dlg.input.toPlainText()
+                    dlg.input.setPlainText((cur + "\n" + prefill).strip() if cur else prefill)
+                dlg.show(); dlg.raise_(); dlg.activateWindow()
+                return dlg
+            except RuntimeError:
+                self._balance_dlg = None
+        dlg = BalanceDialog(None, prefill=prefill)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        if self.testAttribute(Qt.WA_DontShowOnScreen):
+            dlg.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dlg.destroyed.connect(lambda *_a: setattr(self, "_balance_dlg", None))
+        self._balance_dlg = dlg
+        dlg.show()
+        return dlg
+
+    def _check_output_balance(self):
+        """Çıktı şeridi 'Bakiye sorgula': çıktıdaki adresleri çıkarıp Bakiye penceresini açar."""
+        from core.btcbalance import extract_addresses
+        addrs = extract_addresses(self.output.toPlainText()[:200_000])
+        if not addrs:
+            self._say("Çıktıda Bitcoin adresi bulunamadı", "warn")
+            return
+        self._open_balance("\n".join(addrs))
+        self._say(f"{len(addrs)} adres Bakiye penceresine aktarıldı")
+
+    def _output_has_btc_address(self):
+        # _refresh_actions sık çağrılır: baştan sınırlı tara. Eylemle (extract_addresses) AYNI
+        # geçerlilik: sağlaması tutmayan adres-benzeri metinde düğme boşuna etkinleşmesin
+        try:
+            from core.btcbalance import extract_addresses
+            return bool(extract_addresses(self.output.toPlainText()[:200_000]))
+        except Exception:
+            return False
 
     def _write_input_from_vanity(self, priv_hex):
         self._write_input(priv_hex, "Vanity")
@@ -5261,6 +5310,8 @@ class MainWindow(QMainWindow):
             if a.toolTip() != want:
                 a.setToolTip(want)
         self.act_find.setEnabled(has_out)
+        # Bakiye sorgula: yalnız çıktıda Bitcoin adresi deseni varken (ucuz ön tarama)
+        self.act_check_balance.setEnabled(has_out and self._output_has_btc_address())
         # "Çıktıyı temizle" hata bandını da kaldırır
         self.act_clear_out.setEnabled(not self.output.document().isEmpty()
                                       or self.error_band.is_active())

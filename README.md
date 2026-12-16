@@ -169,6 +169,13 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   denenir; tarama tahminleri anahtar havuzuna girmez. Ölçümde tek-iki adımlı zincirler yine
   anında, üç adımlı bir zincir 7 yerine 10 saniyede bulundu. Yeni araç seçenekleri: **Bacon** sembolleri,
   blok/akış şifrelerinde **IV/nonce girdinin başında**. Magic (otomatik analiz) değişmedi.
+- **v1.41.0 — adres bakiyesi sorgulama:** **Araç → ₿ Adres bakiyesi** penceresi ve adres
+  araçlarının çıktısındaki **₿ Bakiye sorgula** düğmesi: adres (ya da WIF / 64 hane özel
+  anahtardan türetilen adresler) yapıştırılır, bakiye (BTC), toplam alınan ve işlem sayısı bir
+  blok gezgininden alınır — mempool.space, olmazsa blockstream.info. Programın ağa çıkan ilk
+  özelliği (otomatik güncelleme dışında); çevrimdışı kullanım etkilenmez. Sorgu adresi dış
+  servise gönderir (o servis adrese baktığınızı görebilir); istekte kişisel bilgi yoktur.
+  Yalnız mainnet. Yeni bağımlılık yok.
 - **v1.40.0 — Bitcoin cüzdan araçları + özel (vanity) adres:** yeni **Kripto para (Bitcoin)**
   kategorisi: **WIF özel anahtar** (WIF ↔ hex), **Özel anahtar → adres** ve **Genel anahtar →
   adres** (P2PKH `1…`, P2SH `3…`, yerel SegWit `bc1…`), **BIP39 tohum / mnemonic** (mnemonic ↔

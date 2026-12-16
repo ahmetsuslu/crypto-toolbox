@@ -240,7 +240,7 @@ class OutputStripTest(_Base):
             self.assertTrue(b.isEnabled())
         self.assertEqual([a.text() for a in bar.actions()],
                          ["Çıktıyı girdiye taşı", "Çıktıyı Pano'ya", "Çıktıyı kopyala",
-                          "Çıktıda ara", "Satır kaydır", "Çıktıyı temizle"])
+                          "Çıktıda ara", "₿ Bakiye sorgula", "Satır kaydır", "Çıktıyı temizle"])
 
     def test_strip_buttons_still_work(self):
         self.w.input.setPlainText("Hello")
