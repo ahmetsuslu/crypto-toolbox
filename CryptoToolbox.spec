@@ -1,17 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, collect_all
 
 hiddenimports = []
 hiddenimports += collect_submodules('core')
 hiddenimports += collect_submodules('gui')
 
+# coincurve (hızlı secp256k1): varsa gömülür; yoksa uygulama saf Python'a düşer (yine çalışır).
+cc_binaries, cc_datas = [], []
+try:
+    cc_datas, cc_binaries, cc_hidden = collect_all('coincurve')[:3]
+    hiddenimports += cc_hidden + ['cffi', '_cffi_backend']
+except Exception:
+    pass
+
 
 a = Analysis(
     ['app.py'],
     pathex=['.'],
-    binaries=[],
+    binaries=cc_binaries,
     datas=[('assets/icon.ico', 'assets'), ('assets/ctb-raw-bytes.ttf', 'assets'),
-           ('assets/ctb-raw-bytes-LICENSE.txt', 'assets')],
+           ('assets/ctb-raw-bytes-LICENSE.txt', 'assets')] + cc_datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

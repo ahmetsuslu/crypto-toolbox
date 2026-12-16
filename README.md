@@ -9,8 +9,8 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
 
 ## Özellikler
 
-- **101 araç, 8 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
-  Bit işlemleri, Modern şifreler, Özet / Hash); soldan seç-çalıştır.
+- **106 araç, 9 kategori** (Metin düzenleme, Dönüşüm, Analiz, Kodlama, Klasik,
+  Bit işlemleri, Modern şifreler, Özet / Hash, Kripto para (Bitcoin)); soldan seç-çalıştır.
 - **Araç arama:** Türkçe harf ve aksan duyarsız (`ikili` = `İKİLİ`, `vigenere` =
   `Vigenère`, `kirp` = `Kırp`); en az 3 harflik kelime başı sorgu kategori adında da
   arar (`ozet`, `klasik` → o kategorinin tüm araçları).
@@ -169,6 +169,15 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   denenir; tarama tahminleri anahtar havuzuna girmez. Ölçümde tek-iki adımlı zincirler yine
   anında, üç adımlı bir zincir 7 yerine 10 saniyede bulundu. Yeni araç seçenekleri: **Bacon** sembolleri,
   blok/akış şifrelerinde **IV/nonce girdinin başında**. Magic (otomatik analiz) değişmedi.
+- **v1.40.0 — Bitcoin cüzdan araçları + özel (vanity) adres:** yeni **Kripto para (Bitcoin)**
+  kategorisi: **WIF özel anahtar** (WIF ↔ hex), **Özel anahtar → adres** ve **Genel anahtar →
+  adres** (P2PKH `1…`, P2SH `3…`, yerel SegWit `bc1…`), **BIP39 tohum / mnemonic** (mnemonic ↔
+  512-bit tohum (parola destekli), mnemonic ↔ entropi, doğrulama), **BIP32 HD türetme** (tohum
+  ya da xprv'den `m/44'/0'/0'/0/0` gibi yolla alt anahtar; xprv/xpub, adres). secp256k1 saf
+  Python (coincurve varsa hızlandırır); yeni bağımlılık yok. **Araç → ₿ Özel adres üret
+  (vanity):** belirli bir önekle (ör. `1GSMG…`) başlayan adres arar — ayrı pencerede, zorluk/süre
+  tahmini, ilerleme ve Durdur ile; bulunan özel anahtar yalnız ekranda tutulur (güvenlik uyarısı).
+  Çözme Doğrulama satırı, çıktı bir özel anahtarsa (WIF/hex) adresini de yazar.
 - **v1.39.0 — şifre çözme doğrulaması:** OpenSSL AES, AES, DES, 3DES, Blowfish, CAST5, RC4,
   ChaCha20 ve Salsa20 ile **çözme** yapıldığında Çıktı'nın altında bir **Doğrulama** satırı
   çıkar; Magic ve Tam Brute-Force adaylarının ayrıntısında da çözme adımları için aynı satır

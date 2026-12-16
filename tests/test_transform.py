@@ -814,7 +814,7 @@ class ConstantTextTest(unittest.TestCase):
         self.assertIsNotNone(op)
         self.assertIn(op, reg.by_category("Metin düzenleme"))
         self.assertEqual(op.run("girdi", {"text": "sabit"}), "sabit")
-        self.assertEqual(len(reg.all()), 101)  # v1.30: Sıkıştırma aç, Base36, Base62; v1.31: Blok çıkar; v1.36: Kod sayfası dönüştür; v1.37: Konum seç
+        self.assertEqual(len(reg.all()), 106)  # v1.30: Sıkıştırma aç, Base36, Base62; v1.31: Blok çıkar; v1.36: Kod sayfası dönüştür; v1.37: Konum seç; v1.40: 5 Bitcoin aracı
 
 
 if __name__ == "__main__":

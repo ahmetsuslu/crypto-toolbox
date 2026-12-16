@@ -71,7 +71,8 @@ def assess(text, pad_len=None, kind="padding", mac_ok=False, signatures=True) ->
     text = decode_lossless(b)
     n = len(b)
     out = {"pad": pad_len, "printable": 0.0, "entropy": 0.0, "charset": None,
-           "signature": None, "log10": 0.0, "verdict": "", "level": "chance", "kind": kind}
+           "signature": None, "address": None, "log10": 0.0, "verdict": "", "level": "chance",
+           "kind": kind}
     if mac_ok:
         out["log10"] = _MAC_LOG10
     if not n:
@@ -106,7 +107,29 @@ def assess(text, pad_len=None, kind="padding", mac_ok=False, signatures=True) ->
     if pad_len:
         pad = -pad_len * math.log10(256)
     out["log10"] = min(out["log10"], pad + content) if not mac_ok else out["log10"]
+    out["address"] = _privkey_address(text)
     return _verdict(out)
+
+
+def _privkey_address(text):
+    """Metin bir Bitcoin özel anahtarı (WIF ya da 64 hane hex) ise ondan türetilen P2PKH
+    adresi; değilse None. GSMG zarfının ödülü böyle bir anahtar olabilir: adres hemen görünür."""
+    t = (text or "").strip()
+    try:
+        from .ops import bitcoin as btc
+        net = "mainnet"
+        if len(t) == 64 and all(c in "0123456789abcdefABCDEF" for c in t):
+            priv = bytes.fromhex(t)
+            if not 1 <= int.from_bytes(priv, "big") < btc._N:
+                return None
+            comp = True
+        elif 50 <= len(t) <= 53 and t[0] in "59KLcer":
+            priv, comp, net = btc.wif_decode(t)       # ağ WIF'ten (testnet adresi 1… değil m/n…)
+        else:
+            return None
+        return btc.p2pkh_address(btc.pubkey_from_priv(priv, comp), net)
+    except Exception:
+        return None
 
 
 def _verdict(out):
@@ -151,6 +174,8 @@ def format_line(a: dict) -> str:
         parts.append(f"tümü {a['charset']}")
     if a.get("signature"):
         parts.append(f"imza: {a['signature']}")
+    if a.get("address"):
+        parts.append(f"→ Bitcoin adresi {a['address']}")
     lg = a["log10"]
     if a.get("pad") != 0 or lg <= -6:
         chance = "≈ 1" if lg > -1 else f"≈ 10{_sup(round(lg))}"

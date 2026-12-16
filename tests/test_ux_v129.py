@@ -788,7 +788,7 @@ class ToolListTest(_Base):
     def test_categories_not_expanded_unconditionally_and_state_is_kept(self):
         self.w.view_switch.set_view("all")
         tops = [self.w.tree.topLevelItem(i) for i in range(self.w.tree.topLevelItemCount())]
-        self.assertEqual(len(tops), 8)
+        self.assertEqual(len(tops), 9)      # v1.40: Kripto para (Bitcoin) kategorisi eklendi
         self.assertFalse(any(t.isExpanded() for t in tops), "ilk açılışta hepsi kapalı")
         tops[1].setExpanded(True)
         name = tops[1].text(0)

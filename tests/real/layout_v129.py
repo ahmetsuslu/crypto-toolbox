@@ -57,16 +57,17 @@ class ToolListLayoutTest(unittest.TestCase):
     """A7: 1041 px yükseklikte "Tümü" görünümünde 8 kategori başlığı kaydırmasız görünür; satır
     24 px; araç ağacında QPushButton yok."""
 
-    def test_all_view_eight_categories_without_scrolling(self):
+    def test_all_view_nine_categories_without_scrolling(self):
         w = _open((1680, 1041))
         self.addCleanup(_env.close_window, w)
         w.view_switch.set_view("all")
         _env.pump(100)
         tree = w.tree
-        self.assertEqual(tree.topLevelItemCount(), 8)
+        n = tree.topLevelItemCount()
+        self.assertEqual(n, 9)              # v1.40: Kripto para (Bitcoin) kategorisi eklendi
         self.assertEqual(tree.verticalScrollBar().maximum(), 0)
         vp = tree.viewport().rect()
-        for i in range(8):
+        for i in range(n):
             r = tree.visualItemRect(tree.topLevelItem(i))
             self.assertTrue(vp.contains(r), (i, r, vp))
 

@@ -970,6 +970,8 @@ class MainWindow(QMainWindow):
         self._compare_dlg = None      # açık karşılaştırma penceresi
         self._spiral_dlg = None
         self._brute_dlg = None
+        self._vanity_dlg = None
+        self._input_sensitive = False   # girdi vanity özel anahtarı taşıyor → ayarlara yazma
         self._stale = False           # çıktı girdiden eski ("güncel değil" rozeti)
         # Girdi YAZIMI sırasında reçeteyi her tuşta değil, yazım durunca bir kez çalıştır
         self._recipe_timer = QTimer(self)
@@ -1068,6 +1070,9 @@ class MainWindow(QMainWindow):
                              "Girdiyi tüm algoritmalardan en çok 4 derinlikte, Pano'daki anahtar "
                              "adayı maddelerini anahtar olarak kullanarak geçirir; adaylar ayrı "
                              "pencerede", "Ctrl+B")
+        self.act_vanity = act("₿ Özel adres üret (vanity)", self._open_vanity,
+                              "Belirli bir önekle başlayan (ör. 1GSMG…) Bitcoin adresi arar; "
+                              "ayrı pencerede, ilerleme ve Durdur ile")
         self.act_find_tool = act("Araç ara", self._focus_tool_search,
                                  "Araç listesinin arama kutusuna geçer", "Ctrl+K")
         self.act_focus_key = act("Genel anahtar alanı", self._focus_global_key,
@@ -1803,7 +1808,8 @@ class MainWindow(QMainWindow):
             return m
 
         self.tool_menu = menu("Araç", [
-            self.act_run, self.act_live, self.act_brute, None, self.act_add_step, None,
+            self.act_run, self.act_live, self.act_brute, self.act_vanity, None,
+            self.act_add_step, None,
             self.act_find_tool, self.act_focus_key, None, self.act_reset_params, self.act_spiral])
         self.edit_menu = menu("Düzen", [
             self.act_goto_src, self.act_upper, self.act_lower, self.act_strip_ws,
@@ -2973,13 +2979,15 @@ class MainWindow(QMainWindow):
         path = self._node_path(self.current_step)
         st.setValue("lastNode", json.dumps(path) if path else "")
         # Girdi/çıktı metni (çok büyükse kaydetme — registry şişmesin)
-        itext = self.input.toPlainText()
-        otext = self.output.toPlainText()
+        # Vanity özel anahtarı girdideyse hiçbirini diske yazma (gerçek paraya erişim)
+        itext = "" if self._input_sensitive else self.input.toPlainText()
+        otext = "" if self._input_sensitive else self.output.toPlainText()
         st.setValue("inputText", itext if len(itext) <= 500_000 else "")
         st.setValue("outputText", otext if len(otext) <= 500_000 else "")
         # Reçete ağacı (op adları + parametreler; sonuç/parent kaydedilmez, yeniden hesaplanır)
         # Reçete kaynağı girdiyle aynı sınıra tabidir (yoksa sınır fiilen işlemez).
-        st.setValue("recipeSrc", self.recipe_src if len(self.recipe_src) <= 500_000 else "")
+        rsrc = "" if self._input_sensitive else self.recipe_src
+        st.setValue("recipeSrc", rsrc if len(rsrc) <= 500_000 else "")
         try:
             recj = json.dumps(self._serialize_recipe(), ensure_ascii=False)
         except Exception:
@@ -3173,6 +3181,33 @@ class MainWindow(QMainWindow):
         out.tool_provider = self._magic_tools
         out.apply_requested.connect(self._apply_candidate)
         out.candidate_selected.connect(self._refresh_actions)
+
+    def _open_vanity(self):
+        """Özel (vanity) adres üretme penceresini açar (tekil; varsa öne getirir)."""
+        from .vanity import VanityDialog
+        dlg = self._vanity_dlg
+        if dlg is not None:
+            try:
+                dlg.show(); dlg.raise_(); dlg.activateWindow()
+                return
+            except RuntimeError:
+                self._vanity_dlg = None
+        dlg = VanityDialog(None)
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        if self.testAttribute(Qt.WA_DontShowOnScreen):
+            dlg.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dlg.send_to_input.connect(self._write_input_from_vanity)
+        dlg.destroyed.connect(lambda *_a: setattr(self, "_vanity_dlg", None))
+        self._vanity_dlg = dlg
+        dlg.show()
+
+    def _write_input_from_vanity(self, priv_hex):
+        self._write_input(priv_hex, "Vanity")
+        # _write_input'in setPlainText'i _on_input_changed'i ZATEN tetikledi (bayrağı sıfırladı);
+        # şimdi işaretle: bu oturumda girdi/çıktı diske (QSettings) yazılmaz
+        self._input_sensitive = True
+        self._say("Özel anahtar girdiye yazıldı — diske kaydedilmez; 'Özel anahtar → adres' "
+                  "aracıyla doğrulayın, güvenli saklayın")
 
     def _run_brute(self):
         """Tam Brute-Force (UX planı Aşama 8): ebeveynsiz pencere (ana pencere kapanınca
@@ -4323,6 +4358,9 @@ class MainWindow(QMainWindow):
         self._show_output("")
 
     def _on_input_changed(self):
+        # Girdi değişti: önceki vanity özel anahtarı artık geçerli değil → hassas bayrağı kalkar
+        # (vanity yazımı bayrağı KENDİ setPlainText'inden SONRA kurar; bkz. _write_input_from_vanity)
+        self._input_sensitive = False
         # Girdi kutusu yalnız KÖK bağlamında reçete kaynağıdır (çocuk düğümde salt-okunur).
         # Reçete her tuşta değil, yazım durunca bir kez çalışır (_recipe_timer).
         if self.current_step is None:

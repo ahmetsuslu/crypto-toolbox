@@ -209,7 +209,9 @@ class ConditionDeclarationsTest(unittest.TestCase):
 
     def test_other_tools_have_no_conditions_without_declaration(self):
         declared = {"İkili dizi → metin (çok yönlü)", "Süzme / ayrıştırma (her N'inci)",
-                    "Straddling checkerboard"}
+                    "Straddling checkerboard",
+                    # v1.40 Bitcoin araçları: gizli alanların değeri run()'a yine gider
+                    "WIF özel anahtar", "BIP39 tohum / mnemonic", "BIP32 HD türetme"}
         declared |= {cls().name for cls in BLOCK_OPS}
         for op in build_registry().all():
             if op.name in declared:
