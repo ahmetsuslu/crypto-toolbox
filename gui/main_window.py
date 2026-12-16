@@ -1342,6 +1342,17 @@ class MainWindow(QMainWindow):
         self._set_label(self.out_stats, "boş")
         # Hata çıktı DEĞİLDİR: şeridin hemen altındaki bantta durur, çıktı boş kalır
         self.error_band = out_box.add(ErrorBand())
+        # v1.39: şifre çözme sonucunun doğrulama satırı (dolgu, yazdırılabilirlik, entropi,
+        # imza → tesadüf ihtimali); yalnız çözme yapan araçta görünür
+        self.verify_band = out_box.add(QLabel())
+        self.verify_band.setWordWrap(True)
+        self.verify_band.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.verify_band.setToolTip(
+            "Bu şifrede doğrulama etiketi (MAC) yok: yanlış anahtar hata vermez, rastgele bayt "
+            "üretir. Satır, gözlenen özelliklerin (geçerli dolgu, yazdırılabilir/tek alfabeye "
+            "oturan içerik, bilinen imza) yanlış anahtarla TESADÜFEN çıkma ihtimalini yaklaşık "
+            "verir. Dolgu = 1 bayt tek başına 1/256'dır; kanıt sayılmaz.")
+        self.verify_band.hide()
         self.magic_crumb = out_box.add(MagicCrumb())
         self.magic_crumb.forget_requested.connect(self._forget_magic_prefix)
         self.magic_strip = out_box.add(MagicStrip())
@@ -1907,6 +1918,8 @@ class MainWindow(QMainWindow):
         self.crumb_bar.set_muted(muted)     # kırıntı başı ve ayırıcılar: soluk ama etkin metin
         self.key_info.setStyleSheet(f"color:{muted};")
         self._fit_key_info_width()
+        if getattr(self, "_verify_role", None) and hasattr(self, "verify_band"):
+            self.verify_band.setStyleSheet(f"color:{theme.css(self._verify_role)};")
         self._run_btn_css = None            # tema değişti: vurgu yeniden yazılır
         self._style_run_btn()
         self.mode_badge.setStyleSheet(
@@ -4874,8 +4887,25 @@ class MainWindow(QMainWindow):
         return msg, errors
 
     # ------------------------------------------------------- çıktı ve hata bandı
+    def _show_verify(self, op, values, src, out):
+        """Çözme aracının sonucu için doğrulama satırı (çözme değilse gizlenir)."""
+        from core.verify import assess_step, format_line
+        try:
+            a = assess_step(op, values, src, out) if out else None
+        except Exception:
+            a = None
+        if a is None:
+            self.verify_band.hide()
+            return
+        role = {"strong": "ok", "good": "ok", "weak": "warn"}.get(a["level"], "err")
+        self._verify_role = role        # tema değişince _apply_theme yeniden boyar
+        self.verify_band.setText(format_line(a))
+        self.verify_band.setStyleSheet(f"color:{theme.css(role)};")
+        self.verify_band.show()
+
     def _show_output(self, text):
         """Çıktı kutusuna sonuç yazar (hata bandı kalkar, çıktı artık güncel)."""
+        self.verify_band.hide()         # çözme adımıysa çağıran ayrıca gösterir
         had_band = self.error_band.is_active()
         self.error_band.clear()
         self._set_stale(False)
@@ -4887,6 +4917,7 @@ class MainWindow(QMainWindow):
     def _show_error(self, text):
         """Hata ÇIKTI DEĞİLDİR: çıktı boşalır, hata (ipucuyla) çıktının üstündeki bantta durur;
         istatistik "—", Girdiye taşı / Pano'ya / Kopyala devre dışı."""
+        self.verify_band.hide()
         self._set_stale(False)
         self.output.clear()
         self.error_band.show_error(text)
@@ -4923,6 +4954,12 @@ class MainWindow(QMainWindow):
             self._show_error(f"⚠ Üst adım «{name}» hata verdi; bu adım çalışmadı.")
         else:
             self._show_output(node.get("result") or "")
+            if node.get("result") and not node.get("disabled"):
+                try:
+                    self._show_verify(node["op"], self._resolve_node(node), node.get("input") or "",
+                                      node["result"])
+                except Exception:
+                    pass
         if node is self.current_step:
             self.params.clear_invalid()
 
@@ -4944,6 +4981,8 @@ class MainWindow(QMainWindow):
         """Çıktı başlığındaki "güncel değil — Ctrl+Enter" rozeti ("Yazarken" kapalıyken girdi
         değişti; çalıştırınca kalkar)."""
         stale = bool(stale)
+        if stale and hasattr(self, "verify_band"):
+            self.verify_band.hide()     # eski çıktının hükmü yeni girdiye ait değil
         if stale != self._stale:
             self._stale = stale
             self.out_box.header.set_badge(self._STALE_BADGE if stale else None, "warn")
@@ -5496,6 +5535,7 @@ class MainWindow(QMainWindow):
         self._show_magic(ctx[1], st)
 
     def _show_magic(self, op, st):
+        self.verify_band.hide()
         self.error_band.clear()
         self._set_stale(False)
         self.output.set_magic(st)
@@ -5601,6 +5641,7 @@ class MainWindow(QMainWindow):
                     self._say(f"✖ {_display_name(op.name)}: {msg}", "err")
                     return
                 self._show_output(result)
+                self._show_verify(op, vals, text, result)
                 self._say(f"✔ {_display_name(op.name)} · {len(result)} karakter")
             self.params.clear_invalid()
         except Exception as e:
@@ -5618,6 +5659,7 @@ class MainWindow(QMainWindow):
         """İkili dizi otomatik modunun TÜM adayları "[Uygula]"lı listede (BinaryToTextOp
         .candidates → RichOutput.set_candidates; metin kırpılmaz). Başlık aracın metin
         çıktısının "#" satırlarıdır. Aday sayısını döndürür."""
+        self.verify_band.hide()
         cands = op.candidates(text, values)
         # Başlık: aracın ilk "#" satırı; ikinci satırı ("ilk 10 aday") tam listede geçersiz
         header = [ln for ln in str(result or "").splitlines() if ln.startswith("#")][:1]

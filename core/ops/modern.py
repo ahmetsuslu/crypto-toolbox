@@ -226,6 +226,30 @@ class _BlockCipher(Operation):
         except Exception as e:
             raise ValueError(f"IV alanı çözümlenemedi (IV formatı: {p['iv_fmt']}): {e}") from e
 
+    def _decrypt_raw(self, data, p, key, mode, prefix, iv):
+        b = _read(data, p, False)
+        if prefix:
+            iv, b = self._split_prefix(b, self._block)
+        cipher = self._make(mode, key, iv)      # anahtar/IV uzunluğu hataları önce gelsin
+        if mode in ("ECB", "CBC") and len(b) % self._block:
+            raise ValueError(
+                f"Şifreli metin {len(b)} bayt; {mode} çözmede {self._block} baytın katı olmalı. "
+                "Giriş formatı (Hex/Base64/UTF-8) yanlış seçilmiş ya da girdi şifreli metin değil "
+                "(düz metni şifrelemek için Yön = Encrypt).")
+        return cipher.decrypt(b)
+
+    def padding_info(self, data, p):
+        """Doğrulama için: çözmede dolgu kaldırılmadan önceki ham düz metin ve blok boyu
+        (dolgu yalnız ECB/CBC + 'Dolgu' açıkken anlamlı; değilse None)."""
+        _need()
+        mode = p["mode"]
+        if p.get("direction") != "Decrypt" or mode not in ("ECB", "CBC") or not p.get("padding"):
+            return None
+        key = to_bytes(p["key"], p["key_fmt"])
+        prefix = bool(p.get("iv_prefix", False)) and mode != "ECB"
+        iv = b"" if (mode == "ECB" or prefix) else self._iv_of(p, self._block)
+        return self._decrypt_raw(data, p, key, mode, prefix, iv), self._block
+
     def run(self, data, p):
         _need()
         key = to_bytes(p["key"], p["key_fmt"])
@@ -244,16 +268,7 @@ class _BlockCipher(Operation):
                 b = pad(b, self._block)
             ct = self._make(mode, key, iv).encrypt(b)
             return _write(iv + ct if prefix else ct, p, True)
-        b = _read(data, p, False)
-        if prefix:
-            iv, b = self._split_prefix(b, self._block)
-        cipher = self._make(mode, key, iv)      # anahtar/IV uzunluğu hataları önce gelsin
-        if mode in ("ECB", "CBC") and len(b) % self._block:
-            raise ValueError(
-                f"Şifreli metin {len(b)} bayt; {mode} çözmede {self._block} baytın katı olmalı. "
-                "Giriş formatı (Hex/Base64/UTF-8) yanlış seçilmiş ya da girdi şifreli metin değil "
-                "(düz metni şifrelemek için Yön = Encrypt).")
-        pt = cipher.decrypt(b)
+        pt = self._decrypt_raw(data, p, key, mode, prefix, iv)
         if pt and p["padding"] and mode in ("ECB", "CBC"):
             try:
                 pt = unpad(pt, self._block)
@@ -516,10 +531,23 @@ def _evp_bytes_to_key(password, salt, md_name, key_len, iv_len):
     return d[:key_len], d[key_len:key_len + iv_len]
 
 
+#: PBKDF2 sonuçlarının küçük önbelleği: aynı parola/salt ile art arda çalıştırmada (doğrulama
+#: satırı, yazarken çalıştırma, reçete yenileme) yüksek tekrar sayısı yeniden hesaplanmasın
+_PBKDF2_CACHE = {}
+_PBKDF2_CACHE_MAX = 32
+
+
 def _openssl_key_iv(pw, salt, md, key_len, p):
     """openssl enc anahtar + IV: EVP_BytesToKey (iter=1) ya da -pbkdf2 (PBKDF2-HMAC-md, iter)."""
     if p.get("kdf", "EVP_BytesToKey") == "PBKDF2":
-        dk = hashlib.pbkdf2_hmac(md, pw, salt, max(1, int(p.get("iter", 10000))), key_len + 16)
+        it = max(1, int(p.get("iter", 10000)))
+        ck = (bytes(pw), bytes(salt), md, key_len, it)
+        dk = _PBKDF2_CACHE.get(ck)
+        if dk is None:
+            dk = hashlib.pbkdf2_hmac(md, pw, salt, it, key_len + 16)
+            if len(_PBKDF2_CACHE) >= _PBKDF2_CACHE_MAX:
+                _PBKDF2_CACHE.pop(next(iter(_PBKDF2_CACHE)))
+            _PBKDF2_CACHE[ck] = dk
         return dk[:key_len], dk[key_len:]
     return _evp_bytes_to_key(pw, salt, md, key_len, 16)
 
@@ -564,30 +592,46 @@ class OpenSSLAESOp(Operation):
                       help="Decrypt: düz metnin gösterimi. Encrypt: şifreli metin yalnız Base64 ya da "
                            "Hex olur (UTF-8/Latin-1 seçiliyse Base64 üretilir).")]
 
+    @staticmethod
+    def _decrypt_raw(data, p, pw, md, key_len):
+        in_fmt = p["in_fmt"]
+        # Hex çıktıyla şifrelenip Base64 seçili bırakılmış girdi: saf hex ve 'Salted__'
+        # (53616c7465645f5f) ile başlıyorsa Hex'tir (aynı dizgi Base64 olarak çöp verir)
+        if (in_fmt == "Base64" and _looks_hex(data)
+                and "".join(data.split()).lower().startswith("53616c7465645f5f")):
+            in_fmt = "Hex"
+        raw = to_bytes(data, in_fmt)
+        if raw[:8] == b"Salted__":
+            salt, ct = raw[8:16], raw[16:]
+        else:
+            salt, ct = b"", raw
+        key, iv = _openssl_key_iv(pw, salt, md, key_len, p)
+        if not ct or len(ct) % 16:
+            raise ValueError("Şifreli metin blok boyunun katı değil (çözme için)")
+        return AES.new(key, AES.MODE_CBC, iv).decrypt(ct)
+
+    @staticmethod
+    def _password(p):
+        pw_str = p["password"]
+        if p.get("pw_sha256"):
+            pw_str = hashlib.sha256(encode_lossless(pw_str)).hexdigest()
+        return encode_lossless(pw_str)
+
+    def padding_info(self, data, p):
+        """Doğrulama için: dolgu kaldırılmadan önceki ham düz metin ve blok boyu (16)."""
+        _need()
+        if p.get("direction") != "Decrypt":
+            return None
+        key_len = {"aes-128-cbc": 16, "aes-192-cbc": 24, "aes-256-cbc": 32}[p["cipher"]]
+        return self._decrypt_raw(data, p, self._password(p), p["md"], key_len), 16
+
     def run(self, data, p):
         _need()
         key_len = {"aes-128-cbc": 16, "aes-192-cbc": 24, "aes-256-cbc": 32}[p["cipher"]]
         md = p["md"]
-        pw_str = p["password"]
-        if p.get("pw_sha256"):
-            pw_str = hashlib.sha256(encode_lossless(pw_str)).hexdigest()
-        pw = encode_lossless(pw_str)
+        pw = self._password(p)
         if p["direction"] == "Decrypt":
-            in_fmt = p["in_fmt"]
-            # Hex çıktıyla şifrelenip Base64 seçili bırakılmış girdi: saf hex ve 'Salted__'
-            # (53616c7465645f5f) ile başlıyorsa Hex'tir (aynı dizgi Base64 olarak çöp verir)
-            if (in_fmt == "Base64" and _looks_hex(data)
-                    and "".join(data.split()).lower().startswith("53616c7465645f5f")):
-                in_fmt = "Hex"
-            raw = to_bytes(data, in_fmt)
-            if raw[:8] == b"Salted__":
-                salt, ct = raw[8:16], raw[16:]
-            else:
-                salt, ct = b"", raw
-            key, iv = _openssl_key_iv(pw, salt, md, key_len, p)
-            if not ct or len(ct) % 16:
-                raise ValueError("Şifreli metin blok boyunun katı değil (çözme için)")
-            pt = AES.new(key, AES.MODE_CBC, iv).decrypt(ct)
+            pt = self._decrypt_raw(data, p, pw, md, key_len)
             try:
                 pt = unpad(pt, 16)
             except ValueError:

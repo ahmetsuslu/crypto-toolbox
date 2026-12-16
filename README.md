@@ -169,6 +169,15 @@ birbirinden bağımsızdır ve arayüz, seçilen araca göre giriş alanlarını
   denenir; tarama tahminleri anahtar havuzuna girmez. Ölçümde tek-iki adımlı zincirler yine
   anında, üç adımlı bir zincir 7 yerine 10 saniyede bulundu. Yeni araç seçenekleri: **Bacon** sembolleri,
   blok/akış şifrelerinde **IV/nonce girdinin başında**. Magic (otomatik analiz) değişmedi.
+- **v1.39.0 — şifre çözme doğrulaması:** OpenSSL AES, AES, DES, 3DES, Blowfish, CAST5, RC4,
+  ChaCha20 ve Salsa20 ile **çözme** yapıldığında Çıktı'nın altında bir **Doğrulama** satırı
+  çıkar; Magic ve Tam Brute-Force adaylarının ayrıntısında da çözme adımları için aynı satır
+  yazar. Bu şifrelerde doğrulama etiketi (MAC) yoktur, yanlış parola hata vermez; satır,
+  gözlenen özelliklerin yanlış anahtarla **tesadüfen** çıkma ihtimalini yaklaşık hesaplar:
+  geçerli dolgu uzunluğu (1 bayt = 1/256, tek başına kanıt değil), yazdırılabilir oran,
+  entropi, tek alfabeye oturan içerik (hex/Base64/rakam), tanınan imza ya da sağlama
+  (WIF, iç içe `Salted__`, dosya başlığı…). Hüküm: kesin sayılır / güçlü / zayıf / tesadüf
+  olabilir. AES-GCM'de etiket doğrulandığı için doğrudan kesindir.
 - **🔨 Tam Brute-Force:** girdiyi seçilen algoritma ailelerinden (kodlama çözücüleri,
   kaydırmalı, spiral, anahtarlı klasik, straddling checkerboard, XOR, AES, OpenSSL AES)
   genişlik-önce, 4 derinlik boyunca geçirir. Anahtar adayları: Pano'da "anahtar adayı"

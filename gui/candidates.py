@@ -829,6 +829,14 @@ class CandidateTable(QWidget):
             b.setEnabled(has)
         if has:
             text = format_flow(c["steps"], self._input)
+            # v1.39: çözme adımlarının doğrulaması (dolgu / içerik → tesadüf ihtimali)
+            try:
+                from core.verify import flow_lines
+                vl = flow_lines(c["steps"], self._input)
+            except Exception:
+                vl = []
+            if vl:
+                text = "\n".join(vl) + "\n\n" + text
         else:
             text = self._overview()
         if self.detail.toPlainText() != text:
